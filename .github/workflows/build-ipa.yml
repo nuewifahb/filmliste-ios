@@ -1,0 +1,39 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "**" ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app && xcodebuild -version
+
+      - name: Compile & Package Filmliste.ipa
+        run: |
+          chmod +x ./scripts/build_ipa.sh
+          ./scripts/build_ipa.sh unsigned
+
+      - name: Upload Filmliste.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Filmliste-IPA
+          path: build/Filmliste.ipa
+
+      - name: Publish GitHub Release with Filmliste.ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" build/Filmliste.ipa \
+            --title "Filmliste iOS $TAG" \
+            --notes "Fertige native iOS .ipa (Ad-Hoc signiert, bereit für AltStore, SideStore, Feather, Sideloadly)."
