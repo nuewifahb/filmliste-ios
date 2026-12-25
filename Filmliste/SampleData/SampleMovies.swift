@@ -66,6 +66,7 @@ struct IndexedMovieDraft: Codable, Hashable, Sendable, Identifiable {
 
 enum SampleMovies {
     // MARK: - Initial Seed Data (matching screenshots on first launch)
+    @MainActor
     static func seedIfNeeded(context: ModelContext, settings: AppSettings) {
         guard !settings.hasSeededInitialCatalog else { return }
 
