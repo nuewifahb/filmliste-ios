@@ -3,7 +3,7 @@ name: Build iOS IPA
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ "**" ]
 
 permissions:
   contents: write
@@ -29,11 +29,11 @@ jobs:
           name: Filmliste-IPA
           path: build/Filmliste.ipa
 
-      - name: Publish Latest GitHub Release with Filmliste.ipa
+      - name: Publish GitHub Release with Filmliste.ipa
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
           gh release create "$TAG" build/Filmliste.ipa \
             --title "Filmliste iOS $TAG" \
-            --notes "Fertige iOS .ipa (bereit für AltStore, SideStore, Feather, Sideloadly)."
+            --notes "Fertige native iOS .ipa (Ad-Hoc signiert, bereit für AltStore, SideStore, Feather, Sideloadly)."
