@@ -1,15 +1,86 @@
 import Foundation
 
+// MARK: - Search & Trending Hit (Movies & TV Series)
 struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
-    var id: Int
+    var tmdbID: Int
+    var mediaType: MediaType
     var title: String
     var originalTitle: String
     var releaseYear: Int
     var posterURL: String
+    var backdropURL: String
     var voteAverage: Double
     var overview: String
+    var genreNames: [String]
+
+    var id: String {
+        Movie.libraryKey(type: mediaType, tmdbID: tmdbID)
+    }
+
+    init(
+        tmdbID: Int,
+        mediaType: MediaType = .movie,
+        title: String,
+        originalTitle: String = "",
+        releaseYear: Int,
+        posterURL: String = "",
+        backdropURL: String = "",
+        voteAverage: Double = 0.0,
+        overview: String = "",
+        genreNames: [String] = []
+    ) {
+        self.tmdbID = tmdbID
+        self.mediaType = mediaType
+        self.title = title
+        self.originalTitle = originalTitle.isEmpty ? title : originalTitle
+        self.releaseYear = releaseYear
+        self.posterURL = posterURL
+        self.backdropURL = backdropURL
+        self.voteAverage = voteAverage
+        self.overview = overview
+        self.genreNames = GenreCatalog.normalize(genreNames)
+    }
+
+    /// Minimal draft allowing Detail View or Quick-Add to render immediately before full indexing finishes.
+    func toMinimalDraft() -> IndexedMediaDraft {
+        let estimatedIMDb: Double? = voteAverage > 0
+            ? (voteAverage * 10.0).rounded() / 10.0
+            : nil
+        let tmdbPercent: Int? = voteAverage > 0
+            ? Int((voteAverage * 10.0).rounded())
+            : nil
+
+        return IndexedMediaDraft(
+            id: tmdbID,
+            mediaType: mediaType,
+            imdbID: nil,
+            title: title,
+            originalTitle: originalTitle,
+            releaseYear: releaseYear,
+            endYear: nil,
+            runtimeMinutes: 0,
+            overview: overview,
+            posterURL: posterURL,
+            backdropURL: backdropURL,
+            director: "",
+            creators: [],
+            imdbRating: estimatedIMDb,
+            imdbIsEstimated: estimatedIMDb != nil,
+            tmdbRatingPercent: tmdbPercent,
+            genres: genreNames,
+            cast: [],
+            numberOfSeasons: 0,
+            numberOfEpisodes: 0,
+            seriesStatus: "",
+            seasons: [],
+            trailerKey: nil,
+            streamingProviders: [],
+            magnetLinks: []
+        )
+    }
 }
 
+// MARK: - TMDB Service Errors
 enum TMDBServiceError: LocalizedError {
     case invalidURL
     case unauthorized
@@ -20,13 +91,14 @@ enum TMDBServiceError: LocalizedError {
         case .invalidURL:
             return "Ungültige TMDB-Anfrage."
         case .unauthorized:
-            return "TMDB API-Key ungültig (401). Bitte in den Einstellungen prüfen."
+            return "TMDB API-Schlüssel ungültig (HTTP 401)."
         case .httpError(let code):
-            return "TMDB Serverfehler (HTTP \(code))."
+            return "TMDB-Serverfehler (HTTP \(code))."
         }
     }
 }
 
+// MARK: - TMDB v3 + OMDb Metadata & CH Streaming Provider Service
 struct TMDBService: Sendable {
     private let baseURL = "https://api.themoviedb.org/3"
     private let posterBase = "https://image.tmdb.org/t/p/w500"
@@ -34,209 +106,530 @@ struct TMDBService: Sendable {
     private let logoBase = "https://image.tmdb.org/t/p/w92"
 
     private var session: URLSession {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 8
-        return URLSession(configuration: config)
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 10
+        return URLSession(configuration: cfg)
     }
 
-    // MARK: - Fast Search (Live Auto-Index Entry Point)
-    func searchMovies(
+    // Static TMDB Movie + TV Genre ID -> German canonical name lookup
+    private static let genreLookup: [Int: String] = [
+        28: "Action",
+        12: "Abenteuer",
+        16: "Animation",
+        35: "Komödie",
+        80: "Krimi",
+        99: "Dokumentation",
+        18: "Drama",
+        10751: "Familie",
+        14: "Fantasy",
+        36: "Historie",
+        27: "Horror",
+        10402: "Musik",
+        9648: "Mystery",
+        10749: "Romantik",
+        878: "Sci-Fi",
+        10770: "TV-Film",
+        53: "Thriller",
+        10752: "Krieg",
+        37: "Western",
+        // TV specific combined genre IDs
+        10759: "Action & Abenteuer",
+        10762: "Familie",
+        10763: "News",
+        10764: "Reality",
+        10765: "Sci-Fi & Fantasy",
+        10766: "Drama",
+        10767: "Talk",
+        10768: "Krieg & Politik"
+    ]
+
+    // MARK: - Multi / Movie / TV Search
+    func searchMulti(
         query: String,
+        filter: MediaTypeFilter = .all,
         apiKey: String,
-        language: String = "de-CH"
+        language: String = "de-DE"
     ) async throws -> [TMDBSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty {
-            return searchLocalFallback(query: trimmed)
+            return searchLocalFallback(query: trimmed, filter: filter)
         }
 
-        var components = URLComponents(string: "\(baseURL)/search/movie")
-        var items = [
-            URLQueryItem(name: "query", value: trimmed),
-            URLQueryItem(name: "language", value: language),
-            URLQueryItem(name: "include_adult", value: "false"),
-            URLQueryItem(name: "page", value: "1")
-        ]
-        let isBearer = cleanKey.count > 45
-        if !isBearer {
-            items.append(URLQueryItem(name: "api_key", value: cleanKey))
-        }
-        components?.queryItems = items
-
-        guard let url = components?.url else { throw TMDBServiceError.invalidURL }
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if isBearer {
-            request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        let endpoint: String
+        switch filter {
+        case .all:
+            endpoint = "/search/multi"
+        case .movies:
+            endpoint = "/search/movie"
+        case .series:
+            endpoint = "/search/tv"
         }
 
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 401 { throw TMDBServiceError.unauthorized }
-            throw TMDBServiceError.httpError(http.statusCode)
+        let data = try await performGET(
+            path: endpoint,
+            queryItems: [
+                URLQueryItem(name: "query", value: trimmed),
+                URLQueryItem(name: "include_adult", value: "false"),
+                URLQueryItem(name: "language", value: Self.cleanLanguage(language)),
+                URLQueryItem(name: "page", value: "1")
+            ],
+            apiKey: cleanKey
+        )
+
+        let decoded = try JSONDecoder().decode(TMDBMediaListResponseDTO.self, from: data)
+        return mapListItems(decoded.results, forcedFilter: filter)
+    }
+
+    // MARK: - Weekly Trending
+    func fetchTrending(
+        filter: MediaTypeFilter = .all,
+        apiKey: String,
+        language: String = "de-DE"
+    ) async throws -> [TMDBSearchHit] {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanKey.isEmpty {
+            return trendingLocalFallback(filter: filter)
         }
 
-        let decoded = try JSONDecoder().decode(TMDBSearchResponseDTO.self, from: data)
-        return decoded.results.prefix(10).map { item in
-            let year = Self.parseYear(from: item.release_date)
-            return TMDBSearchHit(
-                id: item.id,
-                title: item.title,
-                originalTitle: item.original_title ?? item.title,
-                releaseYear: year,
-                posterURL: item.poster_path.map { "\(posterBase)\($0)" } ?? "",
-                voteAverage: item.vote_average ?? 0,
-                overview: item.overview ?? ""
+        let endpoint: String
+        switch filter {
+        case .all:
+            endpoint = "/trending/all/week"
+        case .movies:
+            endpoint = "/trending/movie/week"
+        case .series:
+            endpoint = "/trending/tv/week"
+        }
+
+        let data = try await performGET(
+            path: endpoint,
+            queryItems: [
+                URLQueryItem(name: "language", value: Self.cleanLanguage(language))
+            ],
+            apiKey: cleanKey
+        )
+
+        let decoded = try JSONDecoder().decode(TMDBMediaListResponseDTO.self, from: data)
+        return mapListItems(decoded.results, forcedFilter: filter)
+    }
+
+    // MARK: - Full Movie / TV Detail Fetch
+    func fetchCompleteMedia(
+        tmdbID: Int,
+        mediaType: MediaType,
+        apiKey: String,
+        omdbKey: String = "",
+        region: String = "CH",
+        language: String = "de-DE"
+    ) async throws -> IndexedMediaDraft {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanKey.isEmpty {
+            if let exact = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID && $0.mediaType == mediaType }) {
+                return exact
+            }
+            if let byID = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID }) {
+                return byID
+            }
+            return SampleMovies.fallbackCatalog.first(where: { $0.mediaType == mediaType })
+                ?? SampleMovies.fallbackCatalog[0]
+        }
+
+        let cleanLang = Self.cleanLanguage(language)
+        switch mediaType {
+        case .movie:
+            return try await fetchCompleteMovie(
+                tmdbID: tmdbID,
+                apiKey: cleanKey,
+                omdbKey: omdbKey,
+                region: region,
+                language: cleanLang
+            )
+        case .tv:
+            return try await fetchCompleteTV(
+                tmdbID: tmdbID,
+                apiKey: cleanKey,
+                omdbKey: omdbKey,
+                region: region,
+                language: cleanLang
             )
         }
     }
 
-    // MARK: - Single-Call Full Details + Credits + Watch Providers (CH) + External IDs
-    func fetchCompleteMovie(
+    // MARK: - Private Movie Detail
+    private func fetchCompleteMovie(
         tmdbID: Int,
         apiKey: String,
-        omdbKey: String = "",
-        region: String = "CH",
-        language: String = "de-CH"
-    ) async throws -> IndexedMovieDraft {
-        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanKey.isEmpty {
-            if let fallback = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID }) {
-                return fallback
-            }
-            return SampleMovies.fallbackCatalog[0]
-        }
-
-        var components = URLComponents(string: "\(baseURL)/movie/\(tmdbID)")
-        var items = [
-            URLQueryItem(name: "language", value: language),
-            URLQueryItem(name: "append_to_response", value: "credits,watch/providers,external_ids")
-        ]
-        let isBearer = cleanKey.count > 45
-        if !isBearer {
-            items.append(URLQueryItem(name: "api_key", value: cleanKey))
-        }
-        components?.queryItems = items
-
-        guard let url = components?.url else { throw TMDBServiceError.invalidURL }
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if isBearer {
-            request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
-        }
-
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 401 { throw TMDBServiceError.unauthorized }
-            throw TMDBServiceError.httpError(http.statusCode)
-        }
+        omdbKey: String,
+        region: String,
+        language: String
+    ) async throws -> IndexedMediaDraft {
+        let data = try await performGET(
+            path: "/movie/\(tmdbID)",
+            queryItems: [
+                URLQueryItem(name: "language", value: language),
+                URLQueryItem(name: "append_to_response", value: "external_ids,credits,watch/providers,videos")
+            ],
+            apiKey: apiKey
+        )
 
         let detail = try JSONDecoder().decode(TMDBMovieDetailDTO.self, from: data)
-        let year = Self.parseYear(from: detail.release_date)
+        let releaseYear = Self.parseYear(from: detail.release_date) ?? 0
         let voteAvg = detail.vote_average ?? 0.0
-        let tmdbPercent = voteAvg > 0 ? Int((voteAvg * 10.0).rounded()) : nil
-        let imdbID = detail.external_ids?.imdb_id ?? detail.imdb_id
+        let tmdbPercent: Int? = voteAvg > 0 ? Int((voteAvg * 10.0).rounded()) : nil
+        let imdbID = Self.nonEmpty(detail.external_ids?.imdb_id) ?? Self.nonEmpty(detail.imdb_id)
 
-        // Optional exact IMDb score lookup via OMDb if configured
-        let exactIMDb = await fetchOptionalIMDbRating(imdbID: imdbID, omdbKey: omdbKey)
-        let effectiveTenPoint = exactIMDb ?? (voteAvg > 0 ? voteAvg : 8.0)
-        let fiveStar = ((effectiveTenPoint / 2.0) * 10.0).rounded() / 10.0
+        let (imdbRating, imdbIsEstimated) = await resolveIMDbScore(
+            imdbID: imdbID,
+            omdbKey: omdbKey,
+            voteAverage: voteAvg
+        )
 
-        let director = detail.credits?.crew
+        let director = (detail.credits?.crew ?? [])
             .first(where: { $0.job.lowercased() == "director" })?.name ?? ""
         let topCast = (detail.credits?.cast ?? [])
-            .sorted(by: { ($0.order ?? 999) < ($1.order ?? 999) })
-            .prefix(3)
-            .map(\.name)
+            .sorted { ($0.order ?? 999) < ($1.order ?? 999) }
+            .prefix(8)
+            .map { $0.name }
 
         let providers = extractProviders(from: detail.watchProviders, region: region)
+        let trailerKey = extractYouTubeTrailerKey(from: detail.videos)
+        let rawGenres = (detail.genres ?? []).map { $0.name }
+        let genres = GenreCatalog.normalize(rawGenres)
 
-        // If German overview is empty on TMDB, keep clean fallback
-        let overviewText = (detail.overview?.isEmpty == false)
-            ? detail.overview!
-            : "Keine deutsche Beschreibung auf TMDB hinterlegt."
+        var overviewText = (detail.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if overviewText.isEmpty && language != "en-US" {
+            overviewText = await fetchFallbackOverview(
+                path: "/movie/\(tmdbID)",
+                apiKey: apiKey
+            )
+        }
+        if overviewText.isEmpty {
+            overviewText = "Keine Beschreibung auf TMDB hinterlegt."
+        }
 
-        return IndexedMovieDraft(
+        return IndexedMediaDraft(
             id: detail.id,
+            mediaType: .movie,
             imdbID: imdbID,
             title: detail.title,
-            originalTitle: detail.original_title ?? detail.title,
-            releaseYear: year,
-            runtimeMinutes: detail.runtime ?? 120,
+            originalTitle: Self.nonEmpty(detail.original_title) ?? detail.title,
+            releaseYear: releaseYear,
+            endYear: nil,
+            runtimeMinutes: detail.runtime ?? 0,
             overview: overviewText,
             posterURL: detail.poster_path.map { "\(posterBase)\($0)" } ?? "",
             backdropURL: detail.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
             director: director,
-            imdbRating: exactIMDb ?? (voteAvg > 0 ? (voteAvg * 10).rounded() / 10 : nil),
+            creators: [],
+            imdbRating: imdbRating,
+            imdbIsEstimated: imdbIsEstimated,
             tmdbRatingPercent: tmdbPercent,
-            communityFiveStarScore: min(5.0, max(0.5, fiveStar)),
-            genres: (detail.genres ?? []).map(\.name),
+            genres: genres,
             cast: Array(topCast),
+            numberOfSeasons: 0,
+            numberOfEpisodes: 0,
+            seriesStatus: "",
+            seasons: [],
+            trailerKey: trailerKey,
             streamingProviders: providers,
             magnetLinks: []
         )
     }
 
-    // MARK: - Helpers
-    private func searchLocalFallback(query: String) -> [TMDBSearchHit] {
-        let q = query.lowercased()
-        let matches = SampleMovies.fallbackCatalog.filter {
-            $0.title.lowercased().contains(q)
-                || $0.originalTitle.lowercased().contains(q)
-                || $0.director.lowercased().contains(q)
-                || $0.genres.contains(where: { $0.lowercased().contains(q) })
+    // MARK: - Private TV Series Detail
+    private func fetchCompleteTV(
+        tmdbID: Int,
+        apiKey: String,
+        omdbKey: String,
+        region: String,
+        language: String
+    ) async throws -> IndexedMediaDraft {
+        let data = try await performGET(
+            path: "/tv/\(tmdbID)",
+            queryItems: [
+                URLQueryItem(name: "language", value: language),
+                URLQueryItem(name: "append_to_response", value: "external_ids,credits,watch/providers,videos")
+            ],
+            apiKey: apiKey
+        )
+
+        let detail = try JSONDecoder().decode(TMDBTVDetailDTO.self, from: data)
+        let releaseYear = Self.parseYear(from: detail.first_air_date) ?? 0
+        let rawStatus = detail.status ?? ""
+        let mappedStatus = Self.mapSeriesStatus(rawStatus)
+
+        let endYear: Int?
+        if rawStatus == "Ended" || rawStatus == "Canceled" {
+            endYear = Self.parseYear(from: detail.last_air_date)
+        } else {
+            endYear = nil
         }
-        let source = matches.isEmpty ? SampleMovies.fallbackCatalog : matches
-        return source.map { draft in
-            TMDBSearchHit(
-                id: draft.id,
-                title: draft.title,
-                originalTitle: draft.originalTitle,
-                releaseYear: draft.releaseYear,
-                posterURL: draft.posterURL,
-                voteAverage: (draft.imdbRating ?? (draft.communityFiveStarScore * 2.0)),
-                overview: draft.overview
-            )
-        }
-    }
 
-    private func extractProviders(
-        from container: TMDBWatchProvidersContainerDTO?,
-        region: String
-    ) -> [StreamingProvider] {
-        guard let results = container?.results else { return [] }
-        let regionData = results[region.uppercased()] ?? results["CH"] ?? results["DE"]
-        guard let regionData else { return [] }
+        let avgRuntime: Int = {
+            let validRuntimes = (detail.episode_run_time ?? []).filter { $0 > 0 }
+            if !validRuntimes.isEmpty {
+                let sum = validRuntimes.reduce(0, +)
+                return Int((Double(sum) / Double(validRuntimes.count)).rounded())
+            }
+            if let lastEpRuntime = detail.last_episode_to_air?.runtime, lastEpRuntime > 0 {
+                return lastEpRuntime
+            }
+            return 45
+        }()
 
-        var seen = Set<String>()
-        var output: [StreamingProvider] = []
+        let voteAvg = detail.vote_average ?? 0.0
+        let tmdbPercent: Int? = voteAvg > 0 ? Int((voteAvg * 10.0).rounded()) : nil
+        let imdbID = Self.nonEmpty(detail.external_ids?.imdb_id)
 
-        func appendList(_ items: [TMDBProviderItemDTO]?, type: StreamingProvider.AvailabilityType) {
-            guard let items else { return }
-            let sorted = items.sorted { ($0.display_priority ?? 999) < ($1.display_priority ?? 999) }
-            for item in sorted {
-                let normalizedName = Self.normalizeProviderName(item.provider_name)
-                guard !seen.contains(normalizedName.lowercased()) else { continue }
-                seen.insert(normalizedName.lowercased())
-                output.append(
-                    StreamingProvider(
-                        id: "\(item.provider_id)",
-                        name: normalizedName,
-                        logoURL: item.logo_path.map { "\(logoBase)\($0)" },
-                        availabilityType: type
-                    )
+        let (imdbRating, imdbIsEstimated) = await resolveIMDbScore(
+            imdbID: imdbID,
+            omdbKey: omdbKey,
+            voteAverage: voteAvg
+        )
+
+        let creators = (detail.created_by ?? []).map { $0.name }.filter { !$0.isEmpty }
+        let directorFallback = (detail.credits?.crew ?? [])
+            .first(where: { $0.job.lowercased() == "director" || $0.job.lowercased() == "executive producer" })?.name ?? ""
+        let primaryCreatorLabel = creators.first ?? directorFallback
+
+        let topCast = (detail.credits?.cast ?? [])
+            .sorted { ($0.order ?? 999) < ($1.order ?? 999) }
+            .prefix(8)
+            .map { $0.name }
+
+        let seasons: [SeasonInfo] = (detail.seasons ?? [])
+            .filter { $0.season_number > 0 }
+            .sorted { $0.season_number < $1.season_number }
+            .map { dto in
+                let cleanName = Self.nonEmpty(dto.name) ?? "Staffel \(dto.season_number)"
+                return SeasonInfo(
+                    number: dto.season_number,
+                    name: cleanName,
+                    episodeCount: dto.episode_count ?? 0,
+                    airYear: Self.parseYear(from: dto.air_date)
                 )
             }
+
+        let providers = extractProviders(from: detail.watchProviders, region: region)
+        let trailerKey = extractYouTubeTrailerKey(from: detail.videos)
+        let rawGenres = (detail.genres ?? []).map { $0.name }
+        let genres = GenreCatalog.normalize(rawGenres)
+
+        var overviewText = (detail.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if overviewText.isEmpty && language != "en-US" {
+            overviewText = await fetchFallbackOverview(
+                path: "/tv/\(tmdbID)",
+                apiKey: apiKey
+            )
+        }
+        if overviewText.isEmpty {
+            overviewText = "Keine Beschreibung auf TMDB hinterlegt."
         }
 
-        appendList(regionData.flatrate, type: .flatrate)
-        appendList(regionData.rent, type: .rent)
-        appendList(regionData.buy, type: .buy)
+        let seasonCount = detail.number_of_seasons ?? seasons.count
+        let episodeCount = detail.number_of_episodes ?? seasons.reduce(0) { $0 + $1.episodeCount }
 
-        return Array(output.prefix(5))
+        return IndexedMediaDraft(
+            id: detail.id,
+            mediaType: .tv,
+            imdbID: imdbID,
+            title: detail.name,
+            originalTitle: Self.nonEmpty(detail.original_name) ?? detail.name,
+            releaseYear: releaseYear,
+            endYear: endYear,
+            runtimeMinutes: avgRuntime,
+            overview: overviewText,
+            posterURL: detail.poster_path.map { "\(posterBase)\($0)" } ?? "",
+            backdropURL: detail.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
+            director: primaryCreatorLabel,
+            creators: creators,
+            imdbRating: imdbRating,
+            imdbIsEstimated: imdbIsEstimated,
+            tmdbRatingPercent: tmdbPercent,
+            genres: genres,
+            cast: Array(topCast),
+            numberOfSeasons: seasonCount,
+            numberOfEpisodes: episodeCount,
+            seriesStatus: mappedStatus,
+            seasons: seasons,
+            trailerKey: trailerKey,
+            streamingProviders: providers,
+            magnetLinks: []
+        )
+    }
+
+    // MARK: - Networking Helper
+    private func performGET(
+        path: String,
+        queryItems: [URLQueryItem],
+        apiKey: String
+    ) async throws -> Data {
+        var components = URLComponents(string: "\(baseURL)\(path)")
+        var allItems = queryItems
+        let isBearer = apiKey.count > 45
+        if !isBearer {
+            allItems.append(URLQueryItem(name: "api_key", value: apiKey))
+        }
+        components?.queryItems = allItems
+
+        guard let url = components?.url else {
+            throw TMDBServiceError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if isBearer {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 401 {
+                throw TMDBServiceError.unauthorized
+            }
+            throw TMDBServiceError.httpError(http.statusCode)
+        }
+        return data
+    }
+
+    private func fetchFallbackOverview(path: String, apiKey: String) async -> String {
+        guard let data = try? await performGET(
+            path: path,
+            queryItems: [URLQueryItem(name: "language", value: "en-US")],
+            apiKey: apiKey
+        ),
+        let dto = try? JSONDecoder().decode(TMDBOverviewOnlyDTO.self, from: data),
+        let text = dto.overview?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !text.isEmpty else {
+            return ""
+        }
+        return text
+    }
+
+    // MARK: - List Mapping
+    private func mapListItems(
+        _ items: [TMDBMediaListItemDTO],
+        forcedFilter: MediaTypeFilter
+    ) -> [TMDBSearchHit] {
+        var hits: [TMDBSearchHit] = []
+        var seen = Set<String>()
+
+        for item in items {
+            let resolvedType: MediaType
+            switch forcedFilter {
+            case .movies:
+                resolvedType = .movie
+            case .series:
+                resolvedType = .tv
+            case .all:
+                guard let rawType = item.media_type?.lowercased() else { continue }
+                if rawType == "movie" {
+                    resolvedType = .movie
+                } else if rawType == "tv" {
+                    resolvedType = .tv
+                } else {
+                    // Skip person / collection results strictly
+                    continue
+                }
+            }
+
+            let displayTitle: String
+            let origTitle: String
+            let dateString: String?
+
+            switch resolvedType {
+            case .movie:
+                displayTitle = Self.nonEmpty(item.title) ?? Self.nonEmpty(item.name) ?? ""
+                origTitle = Self.nonEmpty(item.original_title) ?? Self.nonEmpty(item.original_name) ?? displayTitle
+                dateString = item.release_date ?? item.first_air_date
+            case .tv:
+                displayTitle = Self.nonEmpty(item.name) ?? Self.nonEmpty(item.title) ?? ""
+                origTitle = Self.nonEmpty(item.original_name) ?? Self.nonEmpty(item.original_title) ?? displayTitle
+                dateString = item.first_air_date ?? item.release_date
+            }
+
+            guard !displayTitle.isEmpty else { continue }
+            let key = Movie.libraryKey(type: resolvedType, tmdbID: item.id)
+            guard seen.insert(key).inserted else { continue }
+
+            let mappedGenres = (item.genre_ids ?? []).compactMap { Self.genreLookup[$0] }
+            let normalizedGenres = GenreCatalog.normalize(mappedGenres)
+
+            hits.append(
+                TMDBSearchHit(
+                    tmdbID: item.id,
+                    mediaType: resolvedType,
+                    title: displayTitle,
+                    originalTitle: origTitle,
+                    releaseYear: Self.parseYear(from: dateString) ?? 0,
+                    posterURL: item.poster_path.map { "\(posterBase)\($0)" } ?? "",
+                    backdropURL: item.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
+                    voteAverage: item.vote_average ?? 0.0,
+                    overview: item.overview ?? "",
+                    genreNames: normalizedGenres
+                )
+            )
+
+            if hits.count >= 24 { break }
+        }
+
+        return hits
+    }
+
+    // MARK: - Offline Fallbacks
+    private func searchLocalFallback(query: String, filter: MediaTypeFilter) -> [TMDBSearchHit] {
+        let q = query.lowercased()
+        let pool = SampleMovies.fallbackCatalog.filter { filter.matches($0.mediaType) }
+        let matches = pool.filter { draft in
+            draft.title.lowercased().contains(q)
+                || draft.originalTitle.lowercased().contains(q)
+                || draft.director.lowercased().contains(q)
+                || draft.creators.contains(where: { $0.lowercased().contains(q) })
+                || draft.genres.contains(where: { $0.lowercased().contains(q) })
+                || draft.cast.contains(where: { $0.lowercased().contains(q) })
+        }
+        return matches.prefix(24).map { Self.draftToHit($0) }
+    }
+
+    private func trendingLocalFallback(filter: MediaTypeFilter) -> [TMDBSearchHit] {
+        SampleMovies.fallbackCatalog
+            .filter { filter.matches($0.mediaType) }
+            .prefix(24)
+            .map { Self.draftToHit($0) }
+    }
+
+    private static func draftToHit(_ draft: IndexedMediaDraft) -> TMDBSearchHit {
+        TMDBSearchHit(
+            tmdbID: draft.id,
+            mediaType: draft.mediaType,
+            title: draft.title,
+            originalTitle: draft.originalTitle,
+            releaseYear: draft.releaseYear,
+            posterURL: draft.posterURL,
+            backdropURL: draft.backdropURL,
+            voteAverage: draft.imdbRating ?? (draft.tmdbRatingPercent.map { Double($0) / 10.0 } ?? 8.0),
+            overview: draft.overview,
+            genreNames: draft.genres
+        )
+    }
+
+    // MARK: - IMDb Score Resolution (OMDb exact or TMDB estimate)
+    private func resolveIMDbScore(
+        imdbID: String?,
+        omdbKey: String,
+        voteAverage: Double
+    ) async -> (Double?, Bool) {
+        if let exact = await fetchOptionalIMDbRating(imdbID: imdbID, omdbKey: omdbKey) {
+            return (exact, false)
+        }
+        if voteAverage > 0 {
+            let estimated = (voteAverage * 10.0).rounded() / 10.0
+            return (estimated, true)
+        }
+        return (nil, false)
     }
 
     private func fetchOptionalIMDbRating(imdbID: String?, omdbKey: String) async -> Double? {
@@ -247,7 +640,7 @@ struct TMDBService: Sendable {
         }
 
         var req = URLRequest(url: url)
-        req.timeoutInterval = 2.5
+        req.timeoutInterval = 3.0
         do {
             let (data, _) = try await session.data(for: req)
             let dto = try JSONDecoder().decode(OMDbRatingDTO.self, from: data)
@@ -260,40 +653,153 @@ struct TMDBService: Sendable {
         return nil
     }
 
-    private static func parseYear(from dateString: String?) -> Int {
+    // MARK: - Watch Providers Normalization (CH Priority)
+    private func extractProviders(
+        from container: TMDBWatchProvidersContainerDTO?,
+        region: String
+    ) -> [StreamingProvider] {
+        guard let results = container?.results else { return [] }
+        let regionData = results[region.uppercased()] ?? results["CH"]
+        guard let regionData else { return [] }
+
+        var seen = Set<String>()
+        var output: [StreamingProvider] = []
+
+        func appendList(_ items: [TMDBProviderItemDTO]?, type: StreamingProvider.AvailabilityType) {
+            guard let items else { return }
+            let sorted = items.sorted { ($0.display_priority ?? 999) < ($1.display_priority ?? 999) }
+            for item in sorted {
+                let normalizedName = Self.normalizeProviderName(item.provider_name)
+                let dedupeKey = normalizedName.lowercased()
+                guard seen.insert(dedupeKey).inserted else { continue }
+                output.append(
+                    StreamingProvider(
+                        id: "\(item.provider_id)",
+                        name: normalizedName,
+                        logoURL: item.logo_path.map { "\(logoBase)\($0)" },
+                        availabilityType: type
+                    )
+                )
+            }
+        }
+
+        appendList(regionData.flatrate, type: .flatrate)
+        appendList(regionData.free, type: .free)
+        appendList(regionData.ads, type: .ads)
+        appendList(regionData.rent, type: .rent)
+        appendList(regionData.buy, type: .buy)
+
+        return Array(output.prefix(8))
+    }
+
+    // MARK: - YouTube Trailer Extraction
+    private func extractYouTubeTrailerKey(from container: TMDBVideosContainerDTO?) -> String? {
+        guard let videos = container?.results, !videos.isEmpty else { return nil }
+        let youtubeVideos = videos.filter { ($0.site ?? "").lowercased() == "youtube" && !$0.key.isEmpty }
+        guard !youtubeVideos.isEmpty else { return nil }
+
+        // Prefer Official Trailer -> any Trailer -> Teaser
+        if let officialTrailer = youtubeVideos.first(where: {
+            ($0.type ?? "").lowercased() == "trailer" && ($0.official == true)
+        }) {
+            return officialTrailer.key
+        }
+        if let anyTrailer = youtubeVideos.first(where: { ($0.type ?? "").lowercased() == "trailer" }) {
+            return anyTrailer.key
+        }
+        if let teaser = youtubeVideos.first(where: { ($0.type ?? "").lowercased() == "teaser" }) {
+            return teaser.key
+        }
+        return youtubeVideos.first?.key
+    }
+
+    // MARK: - Pure Static Helpers
+    private static func cleanLanguage(_ language: String) -> String {
+        let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "de-CH" {
+            return "de-DE"
+        }
+        return trimmed
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func parseYear(from dateString: String?) -> Int? {
         guard let dateString, dateString.count >= 4,
-              let year = Int(dateString.prefix(4)) else {
-            return Calendar.current.component(.year, from: .now)
+              let year = Int(dateString.prefix(4)), year > 1800 else {
+            return nil
         }
         return year
     }
 
-    private static func normalizeProviderName(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        if lower.contains("amazon") || lower.contains("prime") { return "Prime Video" }
-        if lower.contains("netflix") { return "Netflix" }
-        if lower.contains("apple tv") { return "Apple TV+" }
-        if lower.contains("disney") { return "Disney+" }
-        if lower.contains("sky") || lower.contains("wow") || lower.contains("blue tv") {
-            return lower.contains("blue") ? "blue TV" : "Sky/WOW"
+    private static func mapSeriesStatus(_ raw: String) -> String {
+        switch raw {
+        case "Returning Series":
+            return "Laufend"
+        case "Ended":
+            return "Beendet"
+        case "Canceled":
+            return "Abgesetzt"
+        case "In Production":
+            return "In Produktion"
+        case "Planned":
+            return "Geplant"
+        default:
+            return raw
         }
+    }
+
+    static func normalizeProviderName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        if lower.contains("netflix") { return "Netflix" }
+        if lower.contains("amazon") || lower.contains("prime video") || lower == "prime" { return "Prime Video" }
+        if lower.contains("disney") { return "Disney+" }
+        if lower.contains("apple tv") { return "Apple TV+" }
+        if lower.contains("blue tv") || lower == "blue" || lower.contains("swisscom") { return "blue TV" }
+        if lower.contains("hbo") || lower == "max" || lower.hasPrefix("max ") { return "HBO Max" }
+        if lower.contains("sky") || lower.contains("wow") { return "Sky/WOW" }
         if lower.contains("paramount") { return "Paramount+" }
-        return raw
+        if lower.contains("canal+") || lower.contains("canal plus") { return "Canal+" }
+        if lower.contains("mubi") { return "MUBI" }
+        if lower.contains("crunchyroll") { return "Crunchyroll" }
+
+        return trimmed
     }
 }
 
 // MARK: - Private TMDB & OMDb DTOs
-private struct TMDBSearchResponseDTO: Decodable {
-    let results: [TMDBSearchItemDTO]
+private struct TMDBMediaListResponseDTO: Decodable {
+    let results: [TMDBMediaListItemDTO]
 }
 
-private struct TMDBSearchItemDTO: Decodable {
+private struct TMDBMediaListItemDTO: Decodable {
     let id: Int
-    let title: String
+    let media_type: String?
+    // Movie fields
+    let title: String?
     let original_title: String?
     let release_date: String?
+    // TV fields
+    let name: String?
+    let original_name: String?
+    let first_air_date: String?
+    // Shared fields
     let poster_path: String?
+    let backdrop_path: String?
     let vote_average: Double?
+    let overview: String?
+    let genre_ids: [Int]?
+}
+
+private struct TMDBOverviewOnlyDTO: Decodable {
     let overview: String?
 }
 
@@ -312,13 +818,62 @@ private struct TMDBMovieDetailDTO: Decodable {
     let credits: TMDBCreditsDTO?
     let external_ids: TMDBExternalIDsDTO?
     let watchProviders: TMDBWatchProvidersContainerDTO?
+    let videos: TMDBVideosContainerDTO?
 
     enum CodingKeys: String, CodingKey {
         case id, imdb_id, title, original_title, release_date, runtime
         case overview, poster_path, backdrop_path, vote_average, genres
-        case credits, external_ids
+        case credits, external_ids, videos
         case watchProviders = "watch/providers"
     }
+}
+
+private struct TMDBTVDetailDTO: Decodable {
+    let id: Int
+    let name: String
+    let original_name: String?
+    let first_air_date: String?
+    let last_air_date: String?
+    let status: String?
+    let episode_run_time: [Int]?
+    let last_episode_to_air: TMDBEpisodeSummaryDTO?
+    let number_of_seasons: Int?
+    let number_of_episodes: Int?
+    let overview: String?
+    let poster_path: String?
+    let backdrop_path: String?
+    let vote_average: Double?
+    let created_by: [TMDBCreatorDTO]?
+    let genres: [TMDBGenreDTO]?
+    let seasons: [TMDBSeasonDTO]?
+    let credits: TMDBCreditsDTO?
+    let external_ids: TMDBExternalIDsDTO?
+    let watchProviders: TMDBWatchProvidersContainerDTO?
+    let videos: TMDBVideosContainerDTO?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, original_name, first_air_date, last_air_date, status
+        case episode_run_time, last_episode_to_air, number_of_seasons, number_of_episodes
+        case overview, poster_path, backdrop_path, vote_average
+        case created_by, genres, seasons, credits, external_ids, videos
+        case watchProviders = "watch/providers"
+    }
+}
+
+private struct TMDBEpisodeSummaryDTO: Decodable {
+    let runtime: Int?
+}
+
+private struct TMDBCreatorDTO: Decodable {
+    let id: Int?
+    let name: String
+}
+
+private struct TMDBSeasonDTO: Decodable {
+    let season_number: Int
+    let name: String?
+    let episode_count: Int?
+    let air_date: String?
 }
 
 private struct TMDBGenreDTO: Decodable {
@@ -327,8 +882,8 @@ private struct TMDBGenreDTO: Decodable {
 }
 
 private struct TMDBCreditsDTO: Decodable {
-    let cast: [TMDBCastDTO]
-    let crew: [TMDBCrewDTO]
+    let cast: [TMDBCastDTO]?
+    let crew: [TMDBCrewDTO]?
 }
 
 private struct TMDBCastDTO: Decodable {
@@ -351,6 +906,8 @@ private struct TMDBWatchProvidersContainerDTO: Decodable {
 
 private struct TMDBRegionProvidersDTO: Decodable {
     let flatrate: [TMDBProviderItemDTO]?
+    let free: [TMDBProviderItemDTO]?
+    let ads: [TMDBProviderItemDTO]?
     let rent: [TMDBProviderItemDTO]?
     let buy: [TMDBProviderItemDTO]?
 }
@@ -360,6 +917,17 @@ private struct TMDBProviderItemDTO: Decodable {
     let provider_name: String
     let logo_path: String?
     let display_priority: Int?
+}
+
+private struct TMDBVideosContainerDTO: Decodable {
+    let results: [TMDBVideoItemDTO]?
+}
+
+private struct TMDBVideoItemDTO: Decodable {
+    let key: String
+    let site: String?
+    let type: String?
+    let official: Bool?
 }
 
 private struct OMDbRatingDTO: Decodable {

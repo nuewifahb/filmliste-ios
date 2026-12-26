@@ -1,274 +1,355 @@
-import SwiftData
 import SwiftUI
+import SwiftData
 
 struct WatchedView: View {
     @Query(
-        filter: #Predicate<Movie> { $0.isWatched == true },
+        filter: #Predicate<Movie> { $0.isWatched },
         sort: \Movie.watchedDate,
         order: .reverse
-    ) private var watchedMovies: [Movie]
+    ) private var watchedItems: [Movie]
 
-    @State private var selectedSort: WatchedSortFilter = .chronological
-    @State private var selectedMovie: Movie?
+    @State private var mediaTypeFilter: MediaTypeFilter = .all
+    @State private var searchQuery: String = ""
 
-    // MARK: - Computed Stats
-    private var totalHours: Int {
-        let totalMinutes = watchedMovies.reduce(0) { $0 + max(0, $1.runtimeMinutes) }
-        return Int((Double(totalMinutes) / 60.0).rounded())
-    }
-
-    private var averageRatingString: String {
-        guard !watchedMovies.isEmpty else { return "0.0" }
-        let scores = watchedMovies.map(\.displayScore)
-        let avg = scores.reduce(0.0, +) / Double(scores.count)
-        return String(format: "%.1f", avg)
-    }
-
-    private var topGenre: String {
-        var counts: [String: Int] = [:]
-        for movie in watchedMovies {
-            for genre in movie.genres {
-                counts[genre, default: 0] += 1
-            }
-        }
-        return counts.max(by: { $0.value < $1.value })?.key ?? "Drama"
-    }
-
-    private var filteredWatchedMovies: [Movie] {
-        let calendar = Calendar.current
-        let currentYear = calendar.component(.year, from: .now)
-
-        switch selectedSort {
-        case .chronological, .monthly:
-            return watchedMovies.sorted { ($0.watchedDate ?? $0.addedAt) > ($1.watchedDate ?? $1.addedAt) }
-        case .byRating:
-            return watchedMovies.sorted { $0.displayScore > $1.displayScore }
-        case .thisYear:
-            return watchedMovies.filter {
-                let date = $0.watchedDate ?? $0.addedAt
-                return calendar.component(.year, from: date) == currentYear
-            }
-        case .rewatches:
-            return watchedMovies.filter { $0.isRewatch || $0.isFavorite }
-        }
-    }
-
-    private struct MonthBucket: Identifiable {
+    private struct MonthGroup: Identifiable {
         let id: String
         let title: String
-        let movies: [Movie]
+        let sortDate: Date
+        let items: [Movie]
     }
 
-    private var groupedBuckets: [MonthBucket] {
-        let list = filteredWatchedMovies
-        guard selectedSort != .byRating else {
-            return [MonthBucket(id: "top-rated", title: "Höchste Bewertung", movies: list)]
-        }
-
-        let cal = Calendar.current
-        let now = Date.now
-        let nowYear = cal.component(.year, from: now)
-        let nowMonth = cal.component(.month, from: now)
-
-        let prevDate = cal.date(byAdding: .month, value: -1, to: now) ?? now
-        let prevYear = cal.component(.year, from: prevDate)
-        let prevMonth = cal.component(.month, from: prevDate)
-
-        let monthFormatter = DateFormatter()
-        monthFormatter.locale = Locale(identifier: "de_CH")
-        monthFormatter.dateFormat = "LLLL"
-
-        var bucketsDict: [String: [Movie]] = [:]
-        var orderedKeys: [String] = []
-        var titles: [String: String] = [:]
-
-        for movie in list {
-            let date = movie.watchedDate ?? movie.addedAt
-            let y = cal.component(.year, from: date)
-            let m = cal.component(.month, from: date)
-            let key = String(format: "%04d-%02d", y, m)
-
-            if bucketsDict[key] == nil {
-                orderedKeys.append(key)
-                bucketsDict[key] = []
-
-                let monthName = monthFormatter.string(from: date).capitalized
-                if y == nowYear && m == nowMonth {
-                    titles[key] = "Diesen Monat (\(monthName))"
-                } else if y == prevYear && m == prevMonth {
-                    titles[key] = "Letzter Monat (\(monthName))"
-                } else if y == nowYear {
-                    titles[key] = monthName
-                } else {
-                    titles[key] = "\(monthName) \(y)"
-                }
+    private var filteredItems: [Movie] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return watchedItems.filter { item in
+            guard mediaTypeFilter.matches(item.mediaType) else { return false }
+            if !trimmed.isEmpty {
+                let matches = item.title.localizedCaseInsensitiveContains(trimmed)
+                    || item.originalTitle.localizedCaseInsensitiveContains(trimmed)
+                    || item.userComment.localizedCaseInsensitiveContains(trimmed)
+                guard matches else { return false }
             }
-            bucketsDict[key]?.append(movie)
+            return true
+        }
+    }
+
+    private var monthGroups: [MonthGroup] {
+        let calendar = Calendar.current
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_CH")
+        formatter.dateFormat = "MMMM yyyy"
+
+        var buckets: [String: (title: String, sortDate: Date, items: [Movie])] = [:]
+
+        for item in filteredItems {
+            let effectiveDate = item.watchedDate ?? item.addedAt
+            let comps = calendar.dateComponents([.year, .month], from: effectiveDate)
+            let year = comps.year ?? 1970
+            let month = comps.month ?? 1
+            let key = String(format: "%04d-%02d", year, month)
+            let monthStart = calendar.date(from: comps) ?? effectiveDate
+
+            if buckets[key] == nil {
+                let rawTitle = formatter.string(from: monthStart)
+                let capitalized = rawTitle.prefix(1).uppercased() + rawTitle.dropFirst()
+                buckets[key] = (title: capitalized, sortDate: monthStart, items: [item])
+            } else {
+                buckets[key]?.items.append(item)
+            }
         }
 
-        return orderedKeys.map { key in
-            MonthBucket(
+        return buckets.map { key, value in
+            let sortedItems = value.items.sorted { lhs, rhs in
+                (lhs.watchedDate ?? lhs.addedAt) > (rhs.watchedDate ?? rhs.addedAt)
+            }
+            return MonthGroup(
                 id: key,
-                title: titles[key] ?? key,
-                movies: bucketsDict[key] ?? []
+                title: value.title,
+                sortDate: value.sortDate,
+                items: sortedItems
             )
         }
+        .sorted { $0.sortDate > $1.sortDate }
     }
 
+    // MARK: - Summary Stats
+    private var moviesCount: Int {
+        watchedItems.filter { $0.mediaType == .movie }.count
+    }
+
+    private var seriesCount: Int {
+        watchedItems.filter { $0.mediaType == .tv }.count
+    }
+
+    private var averagePersonalRatingText: String {
+        let ratings = watchedItems.compactMap { $0.userRating }
+        guard !ratings.isEmpty else { return "–" }
+        let avg = ratings.reduce(0.0, +) / Double(ratings.count)
+        return "\(RatingFormatter.average(avg))/10"
+    }
+
+    private var totalWatchedDurationText: String {
+        let totalMinutes = watchedItems.reduce(0) { $0 + $1.watchedMinutes }
+        guard totalMinutes > 0 else { return "0 Std." }
+        let totalHours = totalMinutes / 60
+        let days = totalHours / 24
+        let remHours = totalHours % 24
+        if days > 0 {
+            return remHours > 0 ? "\(days) Tg. \(remHours) Std." : "\(days) Tg."
+        }
+        let mins = totalMinutes % 60
+        if totalHours > 0 {
+            return "\(totalHours) Std."
+        }
+        return "\(mins) Min."
+    }
+
+    private static let rowDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "de_CH")
+        df.dateFormat = "dd.MM.yyyy"
+        return df
+    }()
+
     var body: some View {
-        ZStack {
-            CinemaTheme.ambientBackground
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    statsHeaderCard
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
-                    headerSection
-                    statsCardsRow
-                    sortChipsSection
+                    mediaTypeFilterBar
 
-                    if filteredWatchedMovies.isEmpty {
-                        emptyWatchedView
+                    if filteredItems.isEmpty {
+                        emptyWatchedState
+                            .padding(.top, 36)
                     } else {
-                        VStack(alignment: .leading, spacing: 20) {
-                            ForEach(groupedBuckets) { bucket in
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            ForEach(monthGroups) { group in
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text(bucket.title)
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(CinemaTheme.textSecondary)
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(group.title)
+                                            .font(.headline)
+                                            .foregroundStyle(AppTheme.textPrimary)
 
-                                    VStack(spacing: 8) {
-                                        ForEach(Array(bucket.movies.enumerated()), id: \.element.id) { index, movie in
-                                            Button {
-                                                Haptics.light()
-                                                selectedMovie = movie
+                                        Spacer()
+
+                                        Text(group.items.count == 1 ? "1 Eintrag" : "\(group.items.count) Einträge")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                    }
+                                    .padding(.horizontal, 4)
+
+                                    VStack(spacing: 10) {
+                                        ForEach(group.items) { item in
+                                            NavigationLink {
+                                                MediaDetailView(movie: item)
                                             } label: {
-                                                WatchedMovieRowView(movie: movie)
+                                                watchedRow(item)
                                             }
                                             .buttonStyle(.plain)
-
-                                            if index < bucket.movies.count - 1 {
-                                                Divider()
-                                                    .overlay(CinemaTheme.borderSubtle)
-                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                        .padding(.top, 2)
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 104)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-        }
-        .sheet(item: $selectedMovie) { movie in
-            MovieDetailSheet(movie: movie)
+            .background(AppTheme.background.ignoresSafeArea())
+            .navigationTitle("Gesehen")
+            .searchable(
+                text: $searchQuery,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: "Verlauf durchsuchen"
+            )
         }
     }
 
-    // MARK: - Header
-    private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Gesehen")
-                .font(.system(size: 32, weight: .bold))
-                .foregroundStyle(.white)
+    // MARK: - Stats Header
+    private var statsHeaderCard: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                statCell(
+                    title: "Gesehen",
+                    value: "\(watchedItems.count)",
+                    subtitle: "\(moviesCount) Filme • \(seriesCount) Serien"
+                )
 
-            HStack(spacing: 5) {
-                Text("\(watchedMovies.count) Filme gesehen • \(totalHours) Stunden • Top-Genre: \(topGenre)")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(CinemaTheme.textSecondary)
-                    .lineLimit(1)
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CinemaTheme.gold)
+                statCell(
+                    title: "Ø Bewertung",
+                    value: averagePersonalRatingText,
+                    subtitle: "Persönlicher Schnitt"
+                )
+            }
+
+            HStack(spacing: 10) {
+                statCell(
+                    title: "Gesamtlaufzeit",
+                    value: totalWatchedDurationText,
+                    subtitle: "Geschaute Spielzeit"
+                )
+
+                statCell(
+                    title: "Favoriten",
+                    value: "\(watchedItems.filter { $0.isFavorite }.count)",
+                    subtitle: "Mit Herz markiert"
+                )
             }
         }
     }
 
-    // MARK: - Top 3 Stats Cards
-    private var statsCardsRow: some View {
-        HStack(spacing: 10) {
-            statBox(value: "\(watchedMovies.count) Filme", subtitle: "Gesamt", showStar: false)
-            statBox(value: "\(totalHours) Std.", subtitle: "Spielzeit", showStar: false)
-            statBox(value: "Ø \(averageRatingString)", subtitle: "Schnitt", showStar: true)
-        }
-    }
+    private func statCell(title: String, value: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppTheme.textSecondary)
+                .lineLimit(1)
 
-    private func statBox(value: String, subtitle: String, showStar: Bool) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Text(value)
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.75)
-                    .lineLimit(1)
-
-                if showStar {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(CinemaTheme.gold)
-                }
-            }
+            Text(value)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
             Text(subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(CinemaTheme.textSecondary)
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textTertiary)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 13)
-        .padding(.horizontal, 6)
-        .cinemaCard(cornerRadius: 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(
+            AppTheme.surface,
+            in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+        )
     }
 
-    // MARK: - 2-Row Filter Chips matching Screenshot 3
-    private var sortChipsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach([WatchedSortFilter.chronological, .byRating, .thisYear]) { filter in
-                        FilterChipView(
-                            title: filter.rawValue,
-                            isSelected: selectedSort == filter
-                        ) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                selectedSort = filter
-                            }
-                        }
+    // MARK: - Media Type Filter Pills
+    private var mediaTypeFilterBar: some View {
+        HStack(spacing: 8) {
+            ForEach(MediaTypeFilter.allCases) { option in
+                let isSelected = mediaTypeFilter == option
+                Button {
+                    Haptics.selection()
+                    withAnimation(.snappy(duration: 0.2)) {
+                        mediaTypeFilter = option
                     }
+                } label: {
+                    Text(option.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7.5)
+                        .background(
+                            isSelected ? Color.white : AppTheme.surfaceElevated,
+                            in: Capsule(style: .continuous)
+                        )
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
+                .buttonStyle(.plain)
             }
-
-            HStack(spacing: 8) {
-                ForEach([WatchedSortFilter.monthly, .rewatches]) { filter in
-                    FilterChipView(
-                        title: filter.rawValue,
-                        isSelected: selectedSort == filter
-                    ) {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            selectedSort = filter
-                        }
-                    }
-                }
-            }
+            Spacer()
         }
     }
 
-    private var emptyWatchedView: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "eye.circle")
-                .font(.system(size: 34))
-                .foregroundStyle(CinemaTheme.warmBronze.opacity(0.75))
-            Text("Noch keine gesehenen Filme in dieser Ansicht")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-            Text("Markiere Filme beim Hinzufügen oder in deiner Liste als gesehen.")
-                .font(.system(size: 13))
-                .foregroundStyle(CinemaTheme.textSecondary)
-                .multilineTextAlignment(.center)
+    // MARK: - Watched Row
+    private func watchedRow(_ item: Movie) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            CachedPosterView(
+                urlString: item.posterURL,
+                fallbackTitle: item.title,
+                cornerRadius: 8,
+                mediaType: item.mediaType,
+                showFallbackTitle: false
+            )
+            .frame(width: 56, height: 84)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    if item.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(AppTheme.favorite)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(Self.rowDateFormatter.string(from: item.watchedDate ?? item.addedAt))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                HStack(spacing: 6) {
+                    if item.isSeries {
+                        MediaTypeBadge(mediaType: .tv, compact: true)
+                    }
+
+                    if let imdb = item.imdbRating, imdb > 0 {
+                        IMDbBadge(score: imdb, isEstimated: item.imdbIsEstimated, compact: true)
+                    }
+
+                    if let myRating = item.userRating {
+                        PersonalRatingBadge(rating: myRating, compact: true)
+                    }
+
+                    if !item.yearText.isEmpty {
+                        Text(item.yearText)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                let trimmedComment = item.userComment.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedComment.isEmpty {
+                    Text("«\(trimmedComment)»")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(2)
+                        .padding(.top, 1)
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            AppTheme.surface,
+            in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+        )
+    }
+
+    private var emptyWatchedState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(AppTheme.textTertiary)
+
+            Text(watchedItems.isEmpty ? "Noch nichts als gesehen markiert" : "Keine Treffer")
+                .font(.headline)
+                .foregroundStyle(AppTheme.textPrimary)
+
+            Text(
+                watchedItems.isEmpty
+                    ? "Markiere Filme oder Serien als gesehen, um dein chronologisches Tagebuch aufzubauen."
+                    : "Passe deine Suche oder den gewählten Medientyp an."
+            )
+            .font(.subheadline)
+            .foregroundStyle(AppTheme.textSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity)
-        .padding(36)
-        .cinemaCard(cornerRadius: 18)
     }
 }
