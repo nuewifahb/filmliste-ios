@@ -91,6 +91,35 @@ actor ImageCacheService {
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
     }
 
+    func diskCacheSizeBytes() -> Int64 {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: diskDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+
+        var total: Int64 = 0
+        for fileURL in urls {
+            if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+               values.isRegularFile == true,
+               let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    nonisolated static func formattedByteCount(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 MB" }
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
     private func diskFileURL(for key: String) -> URL {
         let digest = SHA256.hash(data: Data(key.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()

@@ -1,43 +1,103 @@
 import Foundation
 import SwiftData
 
-/// Draft representation used during live search & auto-indexing before persisting to SwiftData
-struct IndexedMovieDraft: Codable, Hashable, Sendable, Identifiable {
-    var id: Int
+// MARK: - Rich Auto-Indexed Media Draft (Movies & TV Series)
+struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
+    var id: Int // TMDB ID
+    var mediaType: MediaType
     var imdbID: String?
     var title: String
     var originalTitle: String
     var releaseYear: Int
+    var endYear: Int?
     var runtimeMinutes: Int
     var overview: String
     var posterURL: String
     var backdropURL: String
     var director: String
+    var creators: [String]
     var imdbRating: Double?
+    var imdbIsEstimated: Bool
     var tmdbRatingPercent: Int?
-    var communityFiveStarScore: Double
     var genres: [String]
     var cast: [String]
+    var numberOfSeasons: Int
+    var numberOfEpisodes: Int
+    var seriesStatus: String
+    var seasons: [SeasonInfo]
+    var trailerKey: String?
     var streamingProviders: [StreamingProvider]
     var magnetLinks: [MagnetLinkItem]
 
-    var formattedRuntime: String {
-        guard runtimeMinutes > 0 else { return "" }
-        let h = runtimeMinutes / 60
-        let m = runtimeMinutes % 60
-        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+    init(
+        id: Int,
+        mediaType: MediaType = .movie,
+        imdbID: String? = nil,
+        title: String,
+        originalTitle: String = "",
+        releaseYear: Int,
+        endYear: Int? = nil,
+        runtimeMinutes: Int = 0,
+        overview: String = "",
+        posterURL: String = "",
+        backdropURL: String = "",
+        director: String = "",
+        creators: [String] = [],
+        imdbRating: Double? = nil,
+        imdbIsEstimated: Bool = false,
+        tmdbRatingPercent: Int? = nil,
+        genres: [String] = [],
+        cast: [String] = [],
+        numberOfSeasons: Int = 0,
+        numberOfEpisodes: Int = 0,
+        seriesStatus: String = "",
+        seasons: [SeasonInfo] = [],
+        trailerKey: String? = nil,
+        streamingProviders: [StreamingProvider] = [],
+        magnetLinks: [MagnetLinkItem] = []
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.imdbID = imdbID
+        self.title = title
+        self.originalTitle = originalTitle.isEmpty ? title : originalTitle
+        self.releaseYear = releaseYear
+        self.endYear = endYear
+        self.runtimeMinutes = runtimeMinutes
+        self.overview = overview
+        self.posterURL = posterURL
+        self.backdropURL = backdropURL
+        self.director = director
+        self.creators = creators
+        self.imdbRating = imdbRating
+        self.imdbIsEstimated = imdbIsEstimated
+        self.tmdbRatingPercent = tmdbRatingPercent
+        self.genres = genres
+        self.cast = cast
+        self.numberOfSeasons = numberOfSeasons
+        self.numberOfEpisodes = numberOfEpisodes
+        self.seriesStatus = seriesStatus
+        self.seasons = seasons
+        self.trailerKey = trailerKey
+        self.streamingProviders = streamingProviders
+        self.magnetLinks = magnetLinks
+    }
+
+    var libraryKey: String {
+        Movie.libraryKey(type: mediaType, tmdbID: id)
     }
 
     func toMovie(
-        isWatchlist: Bool,
-        isWatched: Bool,
+        isWatchlist: Bool = true,
+        isWatched: Bool = false,
         watchedDate: Date? = nil,
         userRating: Double? = nil,
         userComment: String = "",
         isFavorite: Bool = false
     ) -> Movie {
-        Movie(
-            tmdbID: id,
+        let movie = Movie(
+            mediaType: mediaType,
+            tmdbID: id > 0 ? id : nil,
             imdbID: imdbID,
             title: title,
             originalTitle: originalTitle,
@@ -48,27 +108,174 @@ struct IndexedMovieDraft: Codable, Hashable, Sendable, Identifiable {
             backdropURL: backdropURL,
             director: director,
             imdbRating: imdbRating,
+            imdbIsEstimated: imdbIsEstimated,
             tmdbRatingPercent: tmdbRatingPercent,
-            communityFiveStarScore: communityFiveStarScore,
             genres: genres,
             cast: cast,
             streamingProviders: streamingProviders,
             magnetLinks: magnetLinks,
             isWatchlist: isWatchlist,
             isWatched: isWatched,
-            watchedDate: isWatched ? (watchedDate ?? .now) : nil,
+            watchedDate: isWatched ? (watchedDate ?? .now) : watchedDate,
             userRating: userRating,
             userComment: userComment,
             isFavorite: isFavorite
         )
+        movie.endYear = endYear
+        movie.creators = creators
+        movie.numberOfSeasons = numberOfSeasons
+        movie.numberOfEpisodes = numberOfEpisodes
+        movie.seriesStatus = seriesStatus
+        movie.seasons = seasons
+        movie.trailerKey = trailerKey
+        return movie
+    }
+
+    /// Updates metadata on an existing persistent `Movie` without overwriting user tracking state; preserves manual magnet links.
+    func apply(to movie: Movie) {
+        movie.mediaType = mediaType
+        if id > 0 {
+            movie.tmdbID = id
+        }
+        if let imdbID, !imdbID.isEmpty {
+            movie.imdbID = imdbID
+        }
+        if !title.isEmpty {
+            movie.title = title
+        }
+        if !originalTitle.isEmpty {
+            movie.originalTitle = originalTitle
+        }
+        if releaseYear > 0 {
+            movie.releaseYear = releaseYear
+        }
+        if let endYear {
+            movie.endYear = endYear
+        }
+        if runtimeMinutes > 0 {
+            movie.runtimeMinutes = runtimeMinutes
+        }
+        if !overview.isEmpty {
+            movie.overview = overview
+        }
+        if !posterURL.isEmpty {
+            movie.posterURL = posterURL
+        }
+        if !backdropURL.isEmpty {
+            movie.backdropURL = backdropURL
+        }
+        if !director.isEmpty {
+            movie.director = director
+        }
+        if !creators.isEmpty {
+            movie.creators = creators
+        }
+        if let imdbRating {
+            movie.imdbRating = imdbRating
+            movie.imdbIsEstimated = imdbIsEstimated
+        }
+        if let tmdbRatingPercent {
+            movie.tmdbRatingPercent = tmdbRatingPercent
+        }
+        if !genres.isEmpty {
+            movie.genres = genres
+        }
+        if !cast.isEmpty {
+            movie.cast = cast
+        }
+        if mediaType == .tv {
+            if numberOfSeasons > 0 {
+                movie.numberOfSeasons = numberOfSeasons
+            }
+            if numberOfEpisodes > 0 {
+                movie.numberOfEpisodes = numberOfEpisodes
+            }
+            if !seriesStatus.isEmpty {
+                movie.seriesStatus = seriesStatus
+            }
+            if !seasons.isEmpty {
+                movie.seasons = seasons
+            }
+        }
+        if let trailerKey, !trailerKey.isEmpty {
+            movie.trailerKey = trailerKey
+        }
+        if !streamingProviders.isEmpty {
+            movie.streamingProviders = streamingProviders
+        }
+
+        // Merge magnet links while preserving user-added manual magnet links
+        let existingManual = movie.magnetLinks.filter { $0.addedManually == true }
+        if !magnetLinks.isEmpty {
+            var merged: [MagnetLinkItem] = existingManual
+            var seenKeys = Set(existingManual.map { ($0.infoHash ?? $0.id).lowercased() })
+            for incoming in magnetLinks where incoming.isValidMagnet {
+                let key = (incoming.infoHash ?? incoming.id).lowercased()
+                if seenKeys.insert(key).inserted {
+                    merged.append(incoming)
+                }
+            }
+            movie.magnetLinks = merged
+        } else if !existingManual.isEmpty && movie.magnetLinks.count != existingManual.count {
+            // Keep existing magnets untouched when incoming draft carries none
+        }
     }
 }
 
+// MARK: - Sample Movies, Offline Catalog & Migrations
 enum SampleMovies {
-    // MARK: - Initial Seed Data (matching screenshots on first launch)
+    // MARK: - Legacy Migration (v1 5-star -> v2 10-point scale + fast filter keys)
+    @MainActor
+    static func migrateLegacyRatingsIfNeeded(context: ModelContext) {
+        let descriptor = FetchDescriptor<Movie>()
+        guard let allMovies = try? context.fetch(descriptor), !allMovies.isEmpty else { return }
+
+        var didMutate = false
+        for movie in allMovies {
+            if movie.ratingScaleVersion < 2 {
+                if let legacyRating = movie.userRating {
+                    movie.userRating = RatingFormatter.snap(legacyRating * 2.0)
+                }
+                movie.ratingScaleVersion = 2
+                didMutate = true
+            }
+
+            if movie.genreKey.isEmpty {
+                let decodedGenres = (try? JSONDecoder().decode([String].self, from: movie.genresData)) ?? []
+                if !decodedGenres.isEmpty {
+                    movie.genres = decodedGenres
+                    didMutate = true
+                }
+            }
+
+            if movie.providerKey.isEmpty {
+                let providers = movie.streamingProviders
+                let streamingNames = Movie.uniqueStreamingNames(providers)
+                if !streamingNames.isEmpty {
+                    movie.providerKey = Movie.makeKey(streamingNames)
+                    movie.hasStreaming = true
+                    didMutate = true
+                }
+            }
+        }
+
+        if didMutate {
+            try? context.save()
+        }
+    }
+
+    // MARK: - Initial Seed Data (First Launch)
     @MainActor
     static func seedIfNeeded(context: ModelContext, settings: AppSettings) {
+        migrateLegacyRatingsIfNeeded(context: context)
         guard !settings.hasSeededInitialCatalog else { return }
+
+        // Avoid duplicating if store already contains entries
+        let existingCount = (try? context.fetchCount(FetchDescriptor<Movie>())) ?? 0
+        guard existingCount == 0 else {
+            settings.hasSeededInitialCatalog = true
+            return
+        }
 
         let cal = Calendar.current
         let now = Date.now
@@ -76,330 +283,612 @@ enum SampleMovies {
             cal.date(byAdding: .day, value: -days, to: now) ?? now
         }
 
-        let starter: [Movie] = [
-            Movie(
-                tmdbID: 693134,
-                imdbID: "tt15239678",
-                title: "Dune: Part Two",
-                originalTitle: "Dune: Part Two",
-                releaseYear: 2024,
-                runtimeMinutes: 166,
-                overview: "Paul Atreides schliesst sich Chani und den Fremen an, während er auf einem Rachefeldzug gegen die Verschwörer ist, die seine Familie zerstört haben.",
-                posterURL: "https://image.tmdb.org/t/p/w500/1b8R8l88Qje9dn9OE8PY05Nxl1X.jpg",
-                director: "Denis Villeneuve",
-                imdbRating: 8.5,
-                tmdbRatingPercent: 83,
-                communityFiveStarScore: 4.8,
-                genres: ["Sci-Fi", "Abenteuer"],
-                cast: ["Timothée Chalamet", "Zendaya", "Rebecca Ferguson"],
-                streamingProviders: [
-                    StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
-                    StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent),
-                    StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
-                ],
+        func draft(tmdbID: Int, type: MediaType) -> IndexedMediaDraft? {
+            fallbackCatalog.first { $0.id == tmdbID && $0.mediaType == type }
+        }
+
+        var starter: [Movie] = []
+
+        if let dune2 = draft(tmdbID: 693134, type: .movie) {
+            let m = dune2.toMovie(
                 isWatchlist: false,
                 isWatched: true,
-                watchedDate: daysAgo(11),
-                userRating: 5.0,
-                userComment: "Meisterwerk im IMAX!",
-                isFavorite: true,
-                addedAt: daysAgo(12)
-            ),
-            Movie(
-                tmdbID: 872585,
-                imdbID: "tt15398776",
-                title: "Oppenheimer",
-                originalTitle: "Oppenheimer",
-                releaseYear: 2023,
-                runtimeMinutes: 181,
-                overview: "Die Geschichte des amerikanischen Wissenschaftlers J. Robert Oppenheimer und seiner Rolle bei der Entwicklung der Atombombe.",
-                posterURL: "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
-                director: "Christopher Nolan",
-                imdbRating: 8.3,
-                tmdbRatingPercent: 81,
-                communityFiveStarScore: 4.7,
-                genres: ["Drama", "Historie"],
-                cast: ["Cillian Murphy", "Emily Blunt", "Robert Downey Jr."],
-                streamingProviders: [
-                    StreamingProvider(id: "wow", name: "Sky/WOW", availabilityType: .flatrate),
-                    StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent)
-                ],
+                watchedDate: daysAgo(9),
+                userRating: 9.5,
+                userComment: "Bildgewaltiges Sci-Fi-Meisterwerk im IMAX!",
+                isFavorite: true
+            )
+            m.addedAt = daysAgo(12)
+            starter.append(m)
+        }
+
+        if let oppenheimer = draft(tmdbID: 872585, type: .movie) {
+            let m = oppenheimer.toMovie(
                 isWatchlist: false,
                 isWatched: true,
-                watchedDate: daysAgo(23),
-                userRating: 4.5,
-                userComment: "",
-                isFavorite: true,
-                addedAt: daysAgo(25)
-            ),
-            Movie(
-                tmdbID: 157336,
-                imdbID: "tt0816692",
-                title: "Interstellar",
-                originalTitle: "Interstellar",
-                releaseYear: 2014,
-                runtimeMinutes: 169,
-                overview: "Ein Team von Entdeckern reist durch ein Wurmloch im Weltraum, um das Überleben der Menschheit zu sichern.",
-                posterURL: "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg",
-                director: "Christopher Nolan",
-                imdbRating: 8.7,
-                tmdbRatingPercent: 84,
-                communityFiveStarScore: 4.9,
-                genres: ["Sci-Fi", "Drama"],
-                cast: ["Matthew McConaughey", "Anne Hathaway", "Jessica Chastain"],
-                streamingProviders: [
-                    StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .flatrate),
-                    StreamingProvider(id: "paramount", name: "Paramount+", availabilityType: .flatrate)
-                ],
-                isWatchlist: false,
-                isWatched: true,
-                watchedDate: daysAgo(30),
-                isRewatch: true,
-                userRating: 5.0,
-                userComment: "Lieblingsfilm",
-                isFavorite: true,
-                addedAt: daysAgo(45)
-            ),
-            Movie(
-                tmdbID: 569094,
-                imdbID: "tt9362722",
-                title: "Spider-Man: Across the Spider-Verse",
-                originalTitle: "Spider-Man: Across the Spider-Verse",
-                releaseYear: 2023,
-                runtimeMinutes: 140,
-                overview: "Miles Morales katapultiert sich durch das Multiversum und trifft auf ein Team von Spider-Menschen, die dessen Existenz schützen sollen.",
-                posterURL: "https://image.tmdb.org/t/p/w500/8Vt6mWEReuy4Of61Lnj5Xj704m8.jpg",
-                director: "Joaquim Dos Santos",
-                imdbRating: 8.6,
-                tmdbRatingPercent: 84,
-                communityFiveStarScore: 4.8,
-                genres: ["Animation", "Action", "Sci-Fi"],
-                cast: ["Shameik Moore", "Hailee Steinfeld", "Oscar Isaac"],
-                streamingProviders: [
-                    StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
-                    StreamingProvider(id: "disney", name: "Disney+", availabilityType: .flatrate)
-                ],
+                watchedDate: daysAgo(21),
+                userRating: 9.0,
+                userComment: "Überragender Soundtrack und Schnitt.",
+                isFavorite: true
+            )
+            m.addedAt = daysAgo(24)
+            starter.append(m)
+        }
+
+        if let severance = draft(tmdbID: 95396, type: .tv) {
+            let m = severance.toMovie(
                 isWatchlist: true,
                 isWatched: false,
-                isFavorite: false,
-                addedAt: daysAgo(18)
-            ),
-            Movie(
-                tmdbID: 545611,
-                imdbID: "tt6710474",
-                title: "Everything Everywhere All at Once",
-                originalTitle: "Everything Everywhere All at Once",
-                releaseYear: 2022,
-                runtimeMinutes: 139,
-                overview: "Eine erschöpfte chinesische Einwanderin wird in ein verrücktes Abenteuer hineingezogen, in dem nur sie die Welt retten kann, indem sie andere Universen erkundet.",
-                posterURL: "https://image.tmdb.org/t/p/w500/w3LxiVYdWWRvEVdn5RYq6jIqkb1.jpg",
-                director: "Daniel Kwan, Daniel Scheinert",
-                imdbRating: 7.8,
-                tmdbRatingPercent: 78,
-                communityFiveStarScore: 4.6,
-                genres: ["Sci-Fi", "Action", "Komödie"],
-                cast: ["Michelle Yeoh", "Ke Huy Quan", "Stephanie Hsu"],
-                streamingProviders: [
-                    StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .flatrate),
-                    StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate)
-                ],
-                isWatchlist: false,
-                isWatched: true,
-                watchedDate: daysAgo(43),
-                userRating: 4.0,
-                isFavorite: false,
-                addedAt: daysAgo(50)
-            ),
-            Movie(
-                tmdbID: 335984,
-                imdbID: "tt1856101",
-                title: "Blade Runner 2049",
-                originalTitle: "Blade Runner 2049",
-                releaseYear: 2017,
-                runtimeMinutes: 164,
-                overview: "Ein junger Blade Runner entdeckt ein lange gehütetes Geheimnis, das ihn auf die Spur des seit dreissig Jahren verschwundenen Rick Deckard führt.",
-                posterURL: "https://image.tmdb.org/t/p/w500/gajva2L0rPYkEWjzgFlBXCAVBE5.jpg",
-                director: "Denis Villeneuve",
-                imdbRating: 8.0,
-                tmdbRatingPercent: 76,
-                communityFiveStarScore: 4.5,
-                genres: ["Sci-Fi", "Drama"],
-                cast: ["Ryan Gosling", "Harrison Ford", "Ana de Armas"],
-                streamingProviders: [
-                    StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
-                    StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .rent)
-                ],
-                isWatchlist: false,
-                isWatched: true,
-                watchedDate: daysAgo(51),
-                userRating: 4.5,
-                isFavorite: true,
-                addedAt: daysAgo(60)
+                userComment: "Staffel 2 steht an"
             )
-        ]
+            m.watchedSeasons = [1]
+            m.isFavorite = true
+            m.addedAt = daysAgo(6)
+            starter.append(m)
+        }
 
-        for movie in starter {
-            context.insert(movie)
+        if let interstellar = draft(tmdbID: 157336, type: .movie) {
+            let m = interstellar.toMovie(
+                isWatchlist: false,
+                isWatched: true,
+                watchedDate: daysAgo(32),
+                userRating: 10.0,
+                userComment: "Zeitloser Lieblingsfilm.",
+                isFavorite: true
+            )
+            m.isRewatch = true
+            m.addedAt = daysAgo(45)
+            starter.append(m)
+        }
+
+        if let breakingBad = draft(tmdbID: 1396, type: .tv) {
+            let m = breakingBad.toMovie(
+                isWatchlist: false,
+                isWatched: true,
+                watchedDate: daysAgo(40),
+                userRating: 9.5,
+                userComment: "Von Anfang bis Ende perfekt erzählt.",
+                isFavorite: true
+            )
+            m.watchedSeasons = [1, 2, 3, 4, 5]
+            m.addedAt = daysAgo(52)
+            starter.append(m)
+        }
+
+        if let bladeRunner = draft(tmdbID: 335984, type: .movie) {
+            let m = bladeRunner.toMovie(
+                isWatchlist: true,
+                isWatched: false
+            )
+            m.addedAt = daysAgo(15)
+            starter.append(m)
+        }
+
+        if let batman = draft(tmdbID: 414906, type: .movie) {
+            let m = batman.toMovie(
+                isWatchlist: false,
+                isWatched: true,
+                watchedDate: daysAgo(28),
+                userRating: 8.5,
+                userComment: "Düsterer Noir-Krimi mit starker Kamera."
+            )
+            m.addedAt = daysAgo(30)
+            starter.append(m)
+        }
+
+        if let parasite = draft(tmdbID: 496243, type: .movie) {
+            let m = parasite.toMovie(
+                isWatchlist: true,
+                isWatched: false
+            )
+            m.addedAt = daysAgo(18)
+            starter.append(m)
+        }
+
+        for item in starter {
+            item.lastIndexedAt = now
+            context.insert(item)
         }
         try? context.save()
         settings.hasSeededInitialCatalog = true
     }
 
-    // MARK: - Offline / Demo Auto-Index Catalog (works immediately before adding TMDB key)
-    static let fallbackCatalog: [IndexedMovieDraft] = [
-        IndexedMovieDraft(
-            id: 558449,
-            imdbID: "tt9218128",
-            title: "Gladiator II",
-            originalTitle: "Gladiator II",
-            releaseYear: 2024,
-            runtimeMinutes: 148,
-            overview: "Jahrzehnte nach dem Tod des Helden Maximus tritt Lucius das Erbe im Kolosseum an, nachdem seine Heimat von den tyrannischen Kaisern Roms erobert wurde.",
-            posterURL: "https://image.tmdb.org/t/p/w500/2cxhvwyEwRlysAmRH4iodkvo0z5.jpg",
-            backdropURL: "",
-            director: "Ridley Scott",
-            imdbRating: 7.8,
-            tmdbRatingPercent: 82,
-            communityFiveStarScore: 4.5,
-            genres: ["Action", "Drama", "Historie"],
-            cast: ["Paul Mescal", "Pedro Pascal", "Denzel Washington"],
-            streamingProviders: [
-                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent),
-                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy),
-                StreamingProvider(id: "wow", name: "Sky/WOW", availabilityType: .flatrate)
-            ],
-            magnetLinks: []
-        ),
-        IndexedMovieDraft(
+    // MARK: - Rich Offline / Demo Catalog (Movies & TV Series with CH Streaming Providers)
+    static let fallbackCatalog: [IndexedMediaDraft] = [
+        // 1. Dune: Part Two (Movie)
+        IndexedMediaDraft(
             id: 693134,
+            mediaType: .movie,
             imdbID: "tt15239678",
             title: "Dune: Part Two",
             originalTitle: "Dune: Part Two",
             releaseYear: 2024,
             runtimeMinutes: 166,
-            overview: "Paul Atreides schliesst sich Chani und den Fremen an, um Rache an den Verschwörern zu nehmen, die seine Familie vernichtet haben.",
+            overview: "Paul Atreides schliesst sich Chani und den Fremen auf Arrakis an, um Rache an den Verschwörern zu nehmen, die seine Familie vernichtet haben – und steht vor einer Entscheidung zwischen der Liebe seines Lebens und dem Schicksal des Universums.",
             posterURL: "https://image.tmdb.org/t/p/w500/1b8R8l88Qje9dn9OE8PY05Nxl1X.jpg",
-            backdropURL: "",
+            backdropURL: "https://image.tmdb.org/t/p/w780/xOMo8BRK7PfcJv9JCnx7s5hj0PX.jpg",
             director: "Denis Villeneuve",
             imdbRating: 8.5,
+            imdbIsEstimated: false,
             tmdbRatingPercent: 83,
-            communityFiveStarScore: 4.8,
-            genres: ["Sci-Fi", "Abenteuer"],
-            cast: ["Timothée Chalamet", "Zendaya", "Rebecca Ferguson"],
+            genres: ["Sci-Fi", "Abenteuer", "Drama"],
+            cast: ["Timothée Chalamet", "Zendaya", "Rebecca Ferguson", "Javier Bardem", "Austin Butler"],
+            trailerKey: "Way9Dexny3w",
             streamingProviders: [
-                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
-                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent),
+                StreamingProvider(id: "sky-ch", name: "Sky/WOW", availabilityType: .flatrate),
+                StreamingProvider(id: "hbomax", name: "HBO Max", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
                 StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
             ],
-            magnetLinks: []
+            magnetLinks: [
+                MagnetLinkItem(
+                    id: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                    title: "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.REMUX.DV.HDR10+.HEVC.TrueHD.7.1.Atmos.MULTI.GERMAN-GROUP",
+                    magnetURI: "magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.REMUX.DV.HDR10%2B.HEVC.TrueHD.7.1.Atmos.MULTI.GERMAN",
+                    quality: "4K UHD",
+                    sizeFormatted: "64.8 GB",
+                    seeders: 184,
+                    sourceName: "Torznab",
+                    peers: 22,
+                    sizeBytes: 69_578_470_195
+                ),
+                MagnetLinkItem(
+                    id: "b2c3d4e5f60718293a4b5c6d7e8f901234567891",
+                    title: "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.GERMAN.DL",
+                    magnetURI: "magnet:?xt=urn:btih:b2c3d4e5f60718293a4b5c6d7e8f901234567891&dn=Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.GERMAN.DL",
+                    quality: "4K UHD",
+                    sizeFormatted: "24.2 GB",
+                    seeders: 312,
+                    sourceName: "Torznab",
+                    peers: 39,
+                    sizeBytes: 25_984_552_140
+                ),
+                MagnetLinkItem(
+                    id: "c3d4e5f60718293a4b5c6d7e8f90123456789102",
+                    title: "Dune.Part.Two.2024.1080p.BluRay.x265.DTS-HD.MA.5.1.GERMAN",
+                    magnetURI: "magnet:?xt=urn:btih:c3d4e5f60718293a4b5c6d7e8f90123456789102&dn=Dune.Part.Two.2024.1080p.BluRay.x265.DTS-HD.MA.5.1.GERMAN",
+                    quality: "1080p",
+                    sizeFormatted: "9.4 GB",
+                    seeders: 245,
+                    sourceName: "Torznab",
+                    peers: 15,
+                    sizeBytes: 10_093_173_145
+                )
+            ]
         ),
-        IndexedMovieDraft(
+
+        // 2. Oppenheimer (Movie)
+        IndexedMediaDraft(
             id: 872585,
+            mediaType: .movie,
             imdbID: "tt15398776",
             title: "Oppenheimer",
             originalTitle: "Oppenheimer",
             releaseYear: 2023,
             runtimeMinutes: 181,
-            overview: "Die Geschichte des Physikers J. Robert Oppenheimer und seiner leitenden Rolle beim Manhattan-Projekt.",
+            overview: "Die Geschichte des theoretischen Physikers J. Robert Oppenheimer und seiner entscheidenden Rolle als Leiter des Manhattan-Projekts bei der Entwicklung der ersten Atombombe.",
             posterURL: "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
-            backdropURL: "",
+            backdropURL: "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg",
             director: "Christopher Nolan",
             imdbRating: 8.3,
+            imdbIsEstimated: false,
             tmdbRatingPercent: 81,
-            communityFiveStarScore: 4.7,
-            genres: ["Drama", "Historie"],
-            cast: ["Cillian Murphy", "Emily Blunt", "Robert Downey Jr."],
+            genres: ["Drama", "Historie", "Thriller"],
+            cast: ["Cillian Murphy", "Emily Blunt", "Matt Damon", "Robert Downey Jr.", "Florence Pugh"],
+            trailerKey: "uYPbbksJxIg",
             streamingProviders: [
-                StreamingProvider(id: "wow", name: "Sky/WOW", availabilityType: .flatrate),
-                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent)
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
+                StreamingProvider(id: "sky-ch", name: "Sky/WOW", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
+                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .buy)
+            ],
+            magnetLinks: [
+                MagnetLinkItem(
+                    id: "d4e5f60718293a4b5c6d7e8f9012345678910213",
+                    title: "Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR10.HEVC.DTS-HD.MA.5.1.MULTI",
+                    magnetURI: "magnet:?xt=urn:btih:d4e5f60718293a4b5c6d7e8f9012345678910213&dn=Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR10.HEVC.DTS-HD.MA.5.1.MULTI",
+                    quality: "4K UHD",
+                    sizeFormatted: "72.4 GB",
+                    seeders: 162,
+                    sourceName: "Torznab",
+                    peers: 14,
+                    sizeBytes: 77_738_908_057
+                )
+            ]
+        ),
+
+        // 3. Interstellar (Movie)
+        IndexedMediaDraft(
+            id: 157336,
+            mediaType: .movie,
+            imdbID: "tt0816692",
+            title: "Interstellar",
+            originalTitle: "Interstellar",
+            releaseYear: 2014,
+            runtimeMinutes: 169,
+            overview: "Als die Erde unbewohnbar zu werden droht, reist ein Team von Astronauten um den ehemaligen Piloten Cooper durch ein neu entdecktes Wurmloch nahe dem Saturn, um eine neue Heimat für die Menschheit zu finden.",
+            posterURL: "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/xJHokMbljvjADYdit5fK5VQsXEG.jpg",
+            director: "Christopher Nolan",
+            imdbRating: 8.7,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 84,
+            genres: ["Sci-Fi", "Drama", "Abenteuer"],
+            cast: ["Matthew McConaughey", "Anne Hathaway", "Jessica Chastain", "Michael Caine"],
+            trailerKey: "zSWdZVtXT7E",
+            streamingProviders: [
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
+                StreamingProvider(id: "paramount", name: "Paramount+", availabilityType: .flatrate),
+                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .flatrate),
+                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
             ],
             magnetLinks: []
         ),
-        IndexedMovieDraft(
+
+        // 4. Blade Runner 2049 (Movie)
+        IndexedMediaDraft(
+            id: 335984,
+            mediaType: .movie,
+            imdbID: "tt1856101",
+            title: "Blade Runner 2049",
+            originalTitle: "Blade Runner 2049",
+            releaseYear: 2017,
+            runtimeMinutes: 164,
+            overview: "Dreissig Jahre nach den Ereignissen des ersten Films stösst der junge Blade Runner K des LAPD auf ein tief vergrabenes Geheimnis, das ihn auf die Spur des verschollenen Rick Deckard führt.",
+            posterURL: "https://image.tmdb.org/t/p/w500/gajva2L0rPYkEWjzgFlBXCAVBE5.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/ilRyazdMJwN05exqhwK4tMKBYZs.jpg",
+            director: "Denis Villeneuve",
+            imdbRating: 8.0,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 76,
+            genres: ["Sci-Fi", "Drama", "Mystery"],
+            cast: ["Ryan Gosling", "Harrison Ford", "Ana de Armas", "Sylvia Hoeks"],
+            trailerKey: "gCcx85zbxz4",
+            streamingProviders: [
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
+                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
+            ],
+            magnetLinks: []
+        ),
+
+        // 5. The Batman (Movie)
+        IndexedMediaDraft(
             id: 414906,
+            mediaType: .movie,
             imdbID: "tt1877830",
             title: "The Batman",
             originalTitle: "The Batman",
             releaseYear: 2022,
             runtimeMinutes: 176,
-            overview: "In seinem zweiten Jahr der Verbrechensbekämpfung deckt Batman Korruption in Gotham City auf, während er den Serienmörder Riddler jagt.",
+            overview: "In seinem zweiten Jahr der Verbrechensbekämpfung deckt Batman tiefgreifende Korruption in Gotham City auf, während er den rätselhaften Serienmörder Riddler jagt.",
             posterURL: "https://image.tmdb.org/t/p/w500/74xTEgt7R36Fpooo50r9T25onhq.jpg",
-            backdropURL: "",
+            backdropURL: "https://image.tmdb.org/t/p/w780/b0PlSFdDwbyK0cf5RxwDpaOJQvQ.jpg",
             director: "Matt Reeves",
             imdbRating: 7.8,
+            imdbIsEstimated: false,
             tmdbRatingPercent: 77,
-            communityFiveStarScore: 4.4,
             genres: ["Krimi", "Mystery", "Thriller"],
-            cast: ["Robert Pattinson", "Zoë Kravitz", "Paul Dano"],
+            cast: ["Robert Pattinson", "Zoë Kravitz", "Paul Dano", "Jeffrey Wright", "Colin Farrell"],
+            trailerKey: "mqqft2x_Aa4",
             streamingProviders: [
+                StreamingProvider(id: "hbomax", name: "HBO Max", availabilityType: .flatrate),
                 StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
                 StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent)
             ],
             magnetLinks: []
         ),
-        IndexedMovieDraft(
-            id: 27205,
-            imdbID: "tt1375666",
-            title: "Inception",
-            originalTitle: "Inception",
-            releaseYear: 2010,
-            runtimeMinutes: 148,
-            overview: "Dom Cobb ist ein begnadeter Dieb, der Geheimnisse aus den Tiefen des Unterbewusstseins während der Traumphase stiehlt.",
-            posterURL: "https://image.tmdb.org/t/p/w500/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg",
-            backdropURL: "",
-            director: "Christopher Nolan",
-            imdbRating: 8.8,
-            tmdbRatingPercent: 84,
-            communityFiveStarScore: 4.8,
-            genres: ["Action", "Sci-Fi", "Abenteuer"],
-            cast: ["Leonardo DiCaprio", "Joseph Gordon-Levitt", "Elliot Page"],
-            streamingProviders: [
-                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .flatrate),
-                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
-            ],
-            magnetLinks: []
-        ),
-        IndexedMovieDraft(
-            id: 933260,
-            imdbID: "tt17526714",
-            title: "The Substance",
-            originalTitle: "The Substance",
-            releaseYear: 2024,
-            runtimeMinutes: 141,
-            overview: "Eine verblassende Berühmtheit beschliesst, ein Schwarzmarkt-Medikament zu verwenden, das vorübergehend eine jüngere, bessere Version von ihr selbst erzeugt.",
-            posterURL: "https://image.tmdb.org/t/p/w500/lqoMzCcZYEFK729d6qzt349fB4o.jpg",
-            backdropURL: "",
-            director: "Coralie Fargeat",
-            imdbRating: 7.4,
-            tmdbRatingPercent: 73,
-            communityFiveStarScore: 4.2,
-            genres: ["Horror", "Sci-Fi", "Drama"],
-            cast: ["Demi Moore", "Margaret Qualley", "Dennis Quaid"],
-            streamingProviders: [
-                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .rent),
-                StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .rent)
-            ],
-            magnetLinks: []
-        ),
-        IndexedMovieDraft(
+
+        // 6. Parasite (Movie)
+        IndexedMediaDraft(
             id: 496243,
+            mediaType: .movie,
             imdbID: "tt6751668",
             title: "Parasite",
             originalTitle: "Gisaengchung",
             releaseYear: 2019,
             runtimeMinutes: 133,
-            overview: "Die arbeitslose Familie Kim schleicht sich nach und nach in den Haushalt der wohlhabenden Familie Park ein – mit unvorhersehbaren Folgen.",
+            overview: "Die arbeitslose Familie Kim schleicht sich mit Einfallsreichtum nach und nach in den luxuriösen Haushalt der wohlhabenden Familie Park ein – mit unvorhersehbaren Folgen.",
             posterURL: "https://image.tmdb.org/t/p/w500/7IiTTgloJzvGI1TAYymCfbfl3vT.jpg",
-            backdropURL: "",
+            backdropURL: "https://image.tmdb.org/t/p/w780/TU9NIjwzjoKPwQHoHshkFcQUCG.jpg",
             director: "Bong Joon-ho",
             imdbRating: 8.5,
+            imdbIsEstimated: false,
             tmdbRatingPercent: 85,
-            communityFiveStarScore: 4.8,
-            genres: ["Komödie", "Thriller", "Drama"],
-            cast: ["Song Kang-ho", "Lee Sun-kyun", "Cho Yeo-jeong"],
+            genres: ["Thriller", "Komödie", "Drama"],
+            cast: ["Song Kang-ho", "Lee Sun-kyun", "Cho Yeo-jeong", "Choi Woo-shik", "Park So-dam"],
+            trailerKey: "5xH0HfJHsaY",
             streamingProviders: [
                 StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
                 StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
+            ],
+            magnetLinks: []
+        ),
+
+        // 7. Gladiator II (Movie)
+        IndexedMediaDraft(
+            id: 558449,
+            mediaType: .movie,
+            imdbID: "tt9218128",
+            title: "Gladiator II",
+            originalTitle: "Gladiator II",
+            releaseYear: 2024,
+            runtimeMinutes: 148,
+            overview: "Jahre nachdem er den Tod des verehrten Helden Maximus miterlebt hat, wird Lucius gezwungen, das Kolosseum zu betreten, nachdem seine Heimat von den tyrannischen Kaisern Roms erobert wurde.",
+            posterURL: "https://image.tmdb.org/t/p/w500/2cxhvwyEwRlysAmRH4iodkvo0z5.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/euYIwmwkmz95mnXvufEmbL6ovhZ.jpg",
+            director: "Ridley Scott",
+            imdbRating: 6.7,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 68,
+            genres: ["Action", "Abenteuer", "Historie"],
+            cast: ["Paul Mescal", "Pedro Pascal", "Denzel Washington", "Connie Nielsen"],
+            trailerKey: "4rgYUipGJNo",
+            streamingProviders: [
+                StreamingProvider(id: "paramount", name: "Paramount+", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
+                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
+            ],
+            magnetLinks: []
+        ),
+
+        // 8. Spider-Man: Across the Spider-Verse (Movie)
+        IndexedMediaDraft(
+            id: 569094,
+            mediaType: .movie,
+            imdbID: "tt9362722",
+            title: "Spider-Man: Across the Spider-Verse",
+            originalTitle: "Spider-Man: Across the Spider-Verse",
+            releaseYear: 2023,
+            runtimeMinutes: 140,
+            overview: "Miles Morales katapultiert sich durch das Multiversum und trifft auf ein Elite-Team von Spider-Menschen, das dessen Existenz um jeden Preis schützen soll.",
+            posterURL: "https://image.tmdb.org/t/p/w500/8Vt6mWEReuy4Of61Lnj5Xj704m8.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/4HodYYKEIsGOdinkGi2Ucz6X9i0.jpg",
+            director: "Joaquim Dos Santos",
+            imdbRating: 8.6,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 84,
+            genres: ["Animation", "Action", "Sci-Fi"],
+            cast: ["Shameik Moore", "Hailee Steinfeld", "Oscar Isaac"],
+            trailerKey: "shW9i6k8cB0",
+            streamingProviders: [
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
+                StreamingProvider(id: "disney", name: "Disney+", availabilityType: .flatrate)
+            ],
+            magnetLinks: []
+        ),
+
+        // 9. Breaking Bad (TV Series)
+        IndexedMediaDraft(
+            id: 1396,
+            mediaType: .tv,
+            imdbID: "tt0903747",
+            title: "Breaking Bad",
+            originalTitle: "Breaking Bad",
+            releaseYear: 2008,
+            endYear: 2013,
+            runtimeMinutes: 47,
+            overview: "Nach einer unheilbaren Lungenkrebs-Diagnose beginnt der unscheinbare Chemielehrer Walter White gemeinsam mit seinem ehemaligen Schüler Jesse Pinkman hochreines Methamphetamin herzustellen, um die finanzielle Zukunft seiner Familie zu sichern.",
+            posterURL: "https://image.tmdb.org/t/p/w500/ztkUQFLlC19CCMYHW9o1zWhJRNq.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/gc8PfyTqzqltKPW3X0cIVUGmagz.jpg",
+            director: "Vince Gilligan",
+            creators: ["Vince Gilligan"],
+            imdbRating: 9.5,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 89,
+            genres: ["Drama", "Krimi", "Thriller"],
+            cast: ["Bryan Cranston", "Aaron Paul", "Anna Gunn", "Bob Odenkirk", "Giancarlo Esposito"],
+            numberOfSeasons: 5,
+            numberOfEpisodes: 62,
+            seriesStatus: "Beendet",
+            seasons: [
+                SeasonInfo(number: 1, name: "Staffel 1", episodeCount: 7, airYear: 2008),
+                SeasonInfo(number: 2, name: "Staffel 2", episodeCount: 13, airYear: 2009),
+                SeasonInfo(number: 3, name: "Staffel 3", episodeCount: 13, airYear: 2010),
+                SeasonInfo(number: 4, name: "Staffel 4", episodeCount: 13, airYear: 2011),
+                SeasonInfo(number: 5, name: "Staffel 5", episodeCount: 16, airYear: 2012)
+            ],
+            trailerKey: "HhesaQXLuRY",
+            streamingProviders: [
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
+                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
+            ],
+            magnetLinks: [
+                MagnetLinkItem(
+                    id: "e5f60718293a4b5c6d7e8f901234567891021324",
+                    title: "Breaking.Bad.S01-S05.Complete.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.MULTI.GERMAN",
+                    magnetURI: "magnet:?xt=urn:btih:e5f60718293a4b5c6d7e8f901234567891021324&dn=Breaking.Bad.S01-S05.Complete.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.MULTI.GERMAN",
+                    quality: "1080p",
+                    sizeFormatted: "148.0 GB",
+                    seeders: 129,
+                    sourceName: "Torznab",
+                    peers: 18,
+                    sizeBytes: 158_913_789_952
+                )
+            ]
+        ),
+
+        // 10. Severance (TV Series)
+        IndexedMediaDraft(
+            id: 95396,
+            mediaType: .tv,
+            imdbID: "tt11280740",
+            title: "Severance",
+            originalTitle: "Severance",
+            releaseYear: 2022,
+            endYear: nil,
+            runtimeMinutes: 50,
+            overview: "Mark leitet ein Büro-Team bei Lumon Industries, dessen Erinnerungen durch einen chirurgischen Eingriff strikt zwischen Arbeits- und Privatleben getrennt wurden – bis ein mysteriöser Ex-Kollege ausserhalb der Arbeit auftaucht.",
+            posterURL: "https://image.tmdb.org/t/p/w500/pPHpeI2X1qEd1CS1SeyrdhZ4qnT.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/ixgFmf1X59PUZam2qbAfskx2gQr.jpg",
+            director: "Ben Stiller",
+            creators: ["Dan Erickson"],
+            imdbRating: 8.7,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 84,
+            genres: ["Drama", "Mystery", "Sci-Fi"],
+            cast: ["Adam Scott", "Britt Lower", "Zach Cherry", "John Turturro", "Patricia Arquette"],
+            numberOfSeasons: 2,
+            numberOfEpisodes: 19,
+            seriesStatus: "Laufend",
+            seasons: [
+                SeasonInfo(number: 1, name: "Staffel 1", episodeCount: 9, airYear: 2022),
+                SeasonInfo(number: 2, name: "Staffel 2", episodeCount: 10, airYear: 2025)
+            ],
+            trailerKey: "xEQP4VVuyrY",
+            streamingProviders: [
+                StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .flatrate)
+            ],
+            magnetLinks: [
+                MagnetLinkItem(
+                    id: "f60718293a4b5c6d7e8f90123456789102132435",
+                    title: "Severance.S01.2160p.ATVP.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.MULTI.GERMAN",
+                    magnetURI: "magnet:?xt=urn:btih:f60718293a4b5c6d7e8f90123456789102132435&dn=Severance.S01.2160p.ATVP.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.MULTI.GERMAN",
+                    quality: "4K UHD",
+                    sizeFormatted: "38.5 GB",
+                    seeders: 204,
+                    sourceName: "Torznab",
+                    peers: 27,
+                    sizeBytes: 41_339_057_152
+                )
+            ]
+        ),
+
+        // 11. Chernobyl (TV Mini-Series)
+        IndexedMediaDraft(
+            id: 87108,
+            mediaType: .tv,
+            imdbID: "tt7366338",
+            title: "Chernobyl",
+            originalTitle: "Chernobyl",
+            releaseYear: 2019,
+            endYear: 2019,
+            runtimeMinutes: 65,
+            overview: "Im April 1986 erschüttert eine verheerende Explosion das sowjetische Kernkraftwerk Tschernobyl. Die Miniserie rekonstruiert den Kampf der Wissenschaftler und Helfer gegen die Katastrophe und die staatliche Vertuschung.",
+            posterURL: "https://image.tmdb.org/t/p/w500/hlLXt2tOPT6RRnjiUmoxyG1LTFi.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/900tHlUYUkp7Ol04XFSoAaEIXcT.jpg",
+            director: "Johan Renck",
+            creators: ["Craig Mazin"],
+            imdbRating: 9.3,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 87,
+            genres: ["Drama", "Historie"],
+            cast: ["Jared Harris", "Stellan Skarsgård", "Emily Watson", "Paul Ritter"],
+            numberOfSeasons: 1,
+            numberOfEpisodes: 5,
+            seriesStatus: "Beendet",
+            seasons: [
+                SeasonInfo(number: 1, name: "Miniserie", episodeCount: 5, airYear: 2019)
+            ],
+            trailerKey: "s9APLXM9Ei8",
+            streamingProviders: [
+                StreamingProvider(id: "sky-ch", name: "Sky/WOW", availabilityType: .flatrate),
+                StreamingProvider(id: "hbomax", name: "HBO Max", availabilityType: .flatrate),
+                StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .buy)
+            ],
+            magnetLinks: []
+        ),
+
+        // 12. Dark (TV Series)
+        IndexedMediaDraft(
+            id: 70523,
+            mediaType: .tv,
+            imdbID: "tt5753856",
+            title: "Dark",
+            originalTitle: "Dark",
+            releaseYear: 2017,
+            endYear: 2020,
+            runtimeMinutes: 56,
+            overview: "Das Verschwinden zweier Kinder in der deutschen Kleinstadt Winden legt die dunklen Geheimnisse und zerrütteten Beziehungen von vier Familien offen – verstrickt in ein Rätsel, das drei Generationen umspannt.",
+            posterURL: "https://image.tmdb.org/t/p/w500/apbrbWs8M9lyOpJYU5WXrpFbk1Z.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/3lBDg3i6nn5R2NKFCJ6oKyUo2j5.jpg",
+            director: "Baran bo Odar",
+            creators: ["Baran bo Odar", "Jantje Friese"],
+            imdbRating: 8.7,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 84,
+            genres: ["Mystery", "Sci-Fi", "Drama"],
+            cast: ["Louis Hofmann", "Lisa Vicari", "Maja Schöne", "Oliver Masucci"],
+            numberOfSeasons: 3,
+            numberOfEpisodes: 26,
+            seriesStatus: "Beendet",
+            seasons: [
+                SeasonInfo(number: 1, name: "Staffel 1", episodeCount: 10, airYear: 2017),
+                SeasonInfo(number: 2, name: "Staffel 2", episodeCount: 8, airYear: 2019),
+                SeasonInfo(number: 3, name: "Staffel 3", episodeCount: 8, airYear: 2020)
+            ],
+            trailerKey: "rrwycJ08PSA",
+            streamingProviders: [
+                StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate)
+            ],
+            magnetLinks: []
+        ),
+
+        // 13. Shōgun (TV Series)
+        IndexedMediaDraft(
+            id: 126308,
+            mediaType: .tv,
+            imdbID: "tt2788316",
+            title: "Shōgun",
+            originalTitle: "Shōgun",
+            releaseYear: 2024,
+            endYear: nil,
+            runtimeMinutes: 60,
+            overview: "Im Japan des Jahres 1600 kämpft Fürst Yoshii Toranaga ums Überleben, als sich seine Feinde im Rat der Regenten gegen ihn verbünden – und ein gestrandeter englischer Navigator das Machtgefüge verändert.",
+            posterURL: "https://image.tmdb.org/t/p/w500/7O4iVfOMQmdCSxhOg1WnzG1AgYT.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/5zmiBoMzeeVdQ62no55JOJMY498.jpg",
+            director: "Jonathan van Tulleken",
+            creators: ["Rachel Kondo", "Justin Marks"],
+            imdbRating: 8.6,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 85,
+            genres: ["Drama", "Historie", "Krieg"],
+            cast: ["Hiroyuki Sanada", "Cosmo Jarvis", "Anna Sawai", "Tadanobu Asano"],
+            numberOfSeasons: 1,
+            numberOfEpisodes: 10,
+            seriesStatus: "Laufend",
+            seasons: [
+                SeasonInfo(number: 1, name: "Staffel 1", episodeCount: 10, airYear: 2024)
+            ],
+            trailerKey: "yAN5uspO_hk",
+            streamingProviders: [
+                StreamingProvider(id: "disney", name: "Disney+", availabilityType: .flatrate)
+            ],
+            magnetLinks: []
+        ),
+
+        // 14. The Bear (TV Series)
+        IndexedMediaDraft(
+            id: 136315,
+            mediaType: .tv,
+            imdbID: "tt14452776",
+            title: "The Bear: King of the Kitchen",
+            originalTitle: "The Bear",
+            releaseYear: 2022,
+            endYear: nil,
+            runtimeMinutes: 34,
+            overview: "Der junge Spitzenkoch Carmy Berzatto kehrt aus der Welt der Haute Cuisine nach Chicago zurück, um den chaotischen Sandwich-Laden seines verstorbenen Bruders zu übernehmen.",
+            posterURL: "https://image.tmdb.org/t/p/w500/sHFlbKS3WLqMnp9t2ghADIJFnuQ.jpg",
+            backdropURL: "https://image.tmdb.org/t/p/w780/n1hqbSCtyBAxaXEl1Dj3ipXJAJG.jpg",
+            director: "Christopher Storer",
+            creators: ["Christopher Storer"],
+            imdbRating: 8.5,
+            imdbIsEstimated: false,
+            tmdbRatingPercent: 83,
+            genres: ["Drama", "Komödie"],
+            cast: ["Jeremy Allen White", "Ayo Edebiri", "Ebon Moss-Bachrach", "Lionel Boyce"],
+            numberOfSeasons: 3,
+            numberOfEpisodes: 28,
+            seriesStatus: "Laufend",
+            seasons: [
+                SeasonInfo(number: 1, name: "Staffel 1", episodeCount: 8, airYear: 2022),
+                SeasonInfo(number: 2, name: "Staffel 2", episodeCount: 10, airYear: 2023),
+                SeasonInfo(number: 3, name: "Staffel 3", episodeCount: 10, airYear: 2024)
+            ],
+            trailerKey: "y-cqqAJIXhs",
+            streamingProviders: [
+                StreamingProvider(id: "disney", name: "Disney+", availabilityType: .flatrate)
             ],
             magnetLinks: []
         )

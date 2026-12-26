@@ -1,62 +1,89 @@
 import SwiftUI
 import UIKit
 
-/// Zero-flicker poster image view backed by memory + disk cache
 struct CachedPosterView: View {
     let urlString: String
     var fallbackTitle: String = ""
-    var cornerRadius: CGFloat = 12
+    var cornerRadius: CGFloat = AppTheme.posterRadius
+    var mediaType: MediaType = .movie
+    var showFallbackTitle: Bool = true
 
-    @State private var uiImage: UIImage?
+    @State private var loadedImage: UIImage?
+    @State private var loadedURL: String = ""
+
+    private var cleanURL: String {
+        urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var resolvedImage: UIImage? {
+        if let loadedImage, loadedURL == cleanURL {
+            return loadedImage
+        }
+        guard !cleanURL.isEmpty else { return nil }
+        return ImageCacheService.shared.cachedMemoryImage(for: cleanURL)
+    }
 
     var body: some View {
-        ZStack {
-            if let resolved = uiImage ?? ImageCacheService.shared.cachedMemoryImage(for: urlString) {
-                Image(uiImage: resolved)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                fallbackArtwork
+        GeometryReader { proxy in
+            ZStack {
+                LinearGradient(
+                    colors: [AppTheme.surfaceElevated, AppTheme.surface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if let uiImage = resolvedImage {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                } else {
+                    placeholderContent(size: proxy.size)
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: urlString) {
-            guard !urlString.isEmpty else {
-                uiImage = nil
-                return
-            }
-            if let mem = ImageCacheService.shared.cachedMemoryImage(for: urlString) {
-                uiImage = mem
-                return
-            }
-            uiImage = await ImageCacheService.shared.image(for: urlString)
+        .task(id: cleanURL) {
+            await loadIfNeeded()
         }
     }
 
-    private var fallbackArtwork: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.18, green: 0.14, blue: 0.10),
-                    Color(red: 0.08, green: 0.07, blue: 0.06)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(spacing: 6) {
-                Image(systemName: "film")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(CinemaTheme.warmBronze.opacity(0.75))
-                if !fallbackTitle.isEmpty {
-                    Text(fallbackTitle)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(3)
-                        .padding(.horizontal, 8)
-                }
+    @ViewBuilder
+    private func placeholderContent(size: CGSize) -> some View {
+        let isTiny = min(size.width, size.height) < 52
+        VStack(spacing: isTiny ? 0 : 8) {
+            Image(systemName: mediaType.symbol)
+                .font(.system(size: isTiny ? max(11, min(size.width, size.height) * 0.42) : 22, weight: .medium))
+                .foregroundStyle(AppTheme.textTertiary)
+
+            if showFallbackTitle && !isTiny && !fallbackTitle.isEmpty {
+                Text(fallbackTitle)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, 8)
             }
+        }
+    }
+
+    private func loadIfNeeded() async {
+        let target = cleanURL
+        guard !target.isEmpty else {
+            loadedImage = nil
+            loadedURL = ""
+            return
+        }
+        if let cached = ImageCacheService.shared.cachedMemoryImage(for: target) {
+            loadedImage = cached
+            loadedURL = target
+            return
+        }
+        if let fetched = await ImageCacheService.shared.image(for: target), !Task.isCancelled {
+            loadedImage = fetched
+            loadedURL = target
         }
     }
 }
