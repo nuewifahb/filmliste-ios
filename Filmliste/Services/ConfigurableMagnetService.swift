@@ -224,32 +224,22 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
         if let array = jsonObj as? [[String: Any]] {
             rawDictionaries = array
         } else if let dict = jsonObj as? [String: Any] {
-            rawDictionaries = (dict["results"] as? [[String: Any]])
-                ?? (dict["items"] as? [[String: Any]])
-                ?? (dict["torrents"] as? [[String: Any]])
-                ?? (dict["magnets"] as? [[String: Any]])
-                ?? (dict["data"] as? [[String: Any]])
-                ?? []
+            rawDictionaries = Self.firstDictionaryArray(
+                in: dict,
+                keys: ["results", "items", "torrents", "magnets", "data"]
+            )
         } else {
             throw MagnetProviderError.malformedPayload
         }
 
         var parsed: [MagnetLinkItem] = []
         for entry in rawDictionaries {
-            let title = (entry["title"] as? String)
-                ?? (entry["name"] as? String)
-                ?? (entry["release"] as? String)
-                ?? query.title
-
-            let directMagnet = (entry["magnet"] as? String)
-                ?? (entry["magnetUrl"] as? String)
-                ?? (entry["magnet_uri"] as? String)
-                ?? (entry["magnetURI"] as? String)
-                ?? (entry["url"] as? String)
-
-            let infoHash = (entry["infoHash"] as? String)
-                ?? (entry["info_hash"] as? String)
-                ?? (entry["hash"] as? String)
+            let title = Self.firstString(in: entry, keys: ["title", "name", "release"]) ?? query.title
+            let directMagnet = Self.firstString(
+                in: entry,
+                keys: ["magnet", "magnetUrl", "magnet_uri", "magnetURI", "url"]
+            )
+            let infoHash = Self.firstString(in: entry, keys: ["infoHash", "info_hash", "hash"])
 
             guard let magnetURI = MagnetURIBuilder.normalizeOrBuild(
                 directURI: directMagnet,
@@ -259,18 +249,16 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                 continue
             }
 
-            let explicitQuality = (entry["quality"] as? String) ?? (entry["resolution"] as? String)
+            let explicitQuality = Self.firstString(in: entry, keys: ["quality", "resolution"])
             let quality = explicitQuality ?? MagnetURIBuilder.detectQuality(in: title)
 
-            let explicitBytes: Int64? = (entry["sizeBytes"] as? NSNumber)?.int64Value
-                ?? (entry["size_bytes"] as? NSNumber)?.int64Value
-                ?? (entry["bytes"] as? NSNumber)?.int64Value
-                ?? (entry["size"] as? NSNumber)?.int64Value
-                ?? (entry["sizeBytes"] as? String).flatMap({ Int64($0) })
-                ?? (entry["size"] as? String).flatMap({ Int64($0) })
+            let explicitBytes = Self.firstInt64(
+                in: entry,
+                keys: ["sizeBytes", "size_bytes", "bytes", "size"]
+            )
 
             let sizeStr: String
-            if let formatted = (entry["sizeFormatted"] as? String) ?? (entry["size_str"] as? String),
+            if let formatted = Self.firstString(in: entry, keys: ["sizeFormatted", "size_str"]),
                !formatted.isEmpty {
                 sizeStr = formatted
             } else if let strSize = entry["size"] as? String,
@@ -283,26 +271,23 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                 sizeStr = ""
             }
 
-            let resolvedBytes = explicitBytes ?? (sizeStr.isEmpty ? nil : {
-                let b = MagnetURIBuilder.parseSize(sizeStr)
-                return b > 0 ? b : nil
-            }())
+            let resolvedBytes: Int64?
+            if let bytes = explicitBytes, bytes > 0 {
+                resolvedBytes = bytes
+            } else if !sizeStr.isEmpty {
+                let parsedSize = MagnetURIBuilder.parseSize(sizeStr)
+                resolvedBytes = parsedSize > 0 ? parsedSize : nil
+            } else {
+                resolvedBytes = nil
+            }
 
-            let seeders = (entry["seeders"] as? NSNumber)?.intValue
-                ?? (entry["seeds"] as? NSNumber)?.intValue
-                ?? (entry["seeders"] as? String).flatMap({ Int($0) })
+            let seeders = Self.firstInt(in: entry, keys: ["seeders", "seeds"])
+            let peers = Self.firstInt(in: entry, keys: ["peers", "leechers", "leeches"])
+            let source = Self.firstString(in: entry, keys: ["indexer", "source"]) ?? "JSON API"
 
-            let peers = (entry["peers"] as? NSNumber)?.intValue
-                ?? (entry["leechers"] as? NSNumber)?.intValue
-                ?? (entry["leeches"] as? NSNumber)?.intValue
-                ?? (entry["peers"] as? String).flatMap({ Int($0) })
-                ?? (entry["leechers"] as? String).flatMap({ Int($0) })
-
-            let source = (entry["indexer"] as? String)
-                ?? (entry["source"] as? String)
-                ?? "JSON API"
-
-            let cleanTitle = title.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanTitle = title
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
 
             let item = MagnetLinkItem(
                 id: infoHash?.lowercased() ?? UUID().uuidString,
@@ -319,6 +304,54 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
         }
 
         return Array(Self.deduplicateAndSort(parsed).prefix(config.maxResults))
+    }
+
+    // MARK: - JSON Lookup Helpers
+    private static func firstDictionaryArray(in dict: [String: Any], keys: [String]) -> [[String: Any]] {
+        for key in keys {
+            if let list = dict[key] as? [[String: Any]] {
+                return list
+            }
+        }
+        return []
+    }
+
+    private static func firstString(in dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let str = dict[key] as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func firstInt(in dict: [String: Any], keys: [String]) -> Int? {
+        for key in keys {
+            if let num = dict[key] as? NSNumber {
+                return num.intValue
+            }
+            if let str = dict[key] as? String,
+               let parsed = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func firstInt64(in dict: [String: Any], keys: [String]) -> Int64? {
+        for key in keys {
+            if let num = dict[key] as? NSNumber {
+                return num.int64Value
+            }
+            if let str = dict[key] as? String,
+               let parsed = Int64(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return parsed
+            }
+        }
+        return nil
     }
 
     // MARK: - Deduplication
