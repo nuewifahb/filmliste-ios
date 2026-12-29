@@ -568,6 +568,8 @@ private struct SearchPosterTileContent: View {
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.80)
+                    .allowsTightening(true)
             }
             .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .topLeading)
         }

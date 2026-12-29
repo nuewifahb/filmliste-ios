@@ -96,8 +96,8 @@ struct RatingControlView: View {
             GeometryReader { proxy in
                 let totalWidth = max(1, proxy.size.width)
                 let spacing: CGFloat = 4
-                let slotWidth = max(18, (totalWidth - spacing * 9.0) / 10.0)
-                let iconSize = min(24.0, max(16.0, slotWidth * 0.80))
+                let slotWidth = max(12, (totalWidth - spacing * 9.0) / 10.0)
+                let iconSize = min(24.0, max(13.0, slotWidth * 0.80))
 
                 HStack(spacing: spacing) {
                     ForEach(1...10, id: \.self) { starIndex in

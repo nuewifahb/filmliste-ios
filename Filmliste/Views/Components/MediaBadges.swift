@@ -174,7 +174,8 @@ struct ProviderIconsRow: View {
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textSecondary)
                         .padding(.horizontal, 4.5)
-                        .frame(minWidth: iconSize, height: iconSize)
+                        .frame(minWidth: iconSize)
+                        .frame(height: iconSize)
                         .background(
                             AppTheme.surfaceElevated,
                             in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
