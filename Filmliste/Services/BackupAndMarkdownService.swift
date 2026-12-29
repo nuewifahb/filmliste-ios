@@ -3,26 +3,56 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Import Media Type Preference
+enum PreferredImportMediaType: String, CaseIterable, Sendable, Hashable, Identifiable {
+    case auto
+    case movie
+    case tv
+
+    var id: String { rawValue }
+
+    @MainActor
+    var localizedShortLabel: String {
+        switch self {
+        case .auto: return L10n.auto
+        case .movie: return L10n.movie
+        case .tv: return L10n.seriesSingular
+        }
+    }
+
+    var next: PreferredImportMediaType {
+        switch self {
+        case .auto: return .movie
+        case .movie: return .tv
+        case .tv: return .auto
+        }
+    }
+}
+
 // MARK: - Parsed Markdown Checklist Entry
-struct ParsedMarkdownEntry: Sendable, Hashable {
+struct ParsedMarkdownEntry: Sendable, Hashable, Identifiable {
+    var id: String { "\(title.lowercased())|\(yearHint ?? 0)|\(isWatched)|\(userRating ?? -1)" }
     var title: String
     var yearHint: Int?
     var isWatched: Bool
     var userRating: Double?
     var userComment: String
+    var preferredType: PreferredImportMediaType
 
     init(
         title: String,
         yearHint: Int? = nil,
         isWatched: Bool,
         userRating: Double? = nil,
-        userComment: String = ""
+        userComment: String = "",
+        preferredType: PreferredImportMediaType = .auto
     ) {
         self.title = title
         self.yearHint = yearHint
         self.isWatched = isWatched
         self.userRating = userRating
         self.userComment = userComment
+        self.preferredType = preferredType
     }
 }
 
@@ -45,11 +75,11 @@ struct MarkdownImportReport: Sendable, Hashable {
 
 // MARK: - Full JSON Backup Document & DTO
 struct LibraryBackupDocument: Codable, Sendable {
-    var version: Int = 2
+    var version: Int = 3
     var exportedAt: Date
     var items: [MovieBackupDTO]
 
-    init(version: Int = 2, exportedAt: Date = .now, items: [MovieBackupDTO]) {
+    init(version: Int = 3, exportedAt: Date = .now, items: [MovieBackupDTO]) {
         self.version = version
         self.exportedAt = exportedAt
         self.items = items
@@ -73,6 +103,7 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
     var creators: [String]
     var imdbRating: Double?
     var imdbIsEstimated: Bool
+    var tmdbRating: Double?
     var tmdbRatingPercent: Int?
     var isWatchlist: Bool
     var isWatched: Bool
@@ -111,8 +142,9 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
         self.backdropURL = movie.backdropURL
         self.director = movie.director
         self.creators = movie.creators
-        self.imdbRating = movie.imdbRating
-        self.imdbIsEstimated = movie.imdbIsEstimated
+        self.imdbRating = movie.verifiedIMDbRating
+        self.imdbIsEstimated = false
+        self.tmdbRating = movie.displayTMDBRating
         self.tmdbRatingPercent = movie.tmdbRatingPercent
         self.isWatchlist = movie.isWatchlist
         self.isWatched = movie.isWatched
@@ -146,6 +178,9 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
             normalizedRating = nil
         }
 
+        let resolvedIMDb = imdbIsEstimated ? nil : imdbRating
+        let resolvedTMDB = tmdbRating ?? (imdbIsEstimated ? imdbRating : nil) ?? tmdbRatingPercent.map { Double($0) / 10.0 }
+
         let movie = Movie(
             id: id,
             mediaType: mediaType,
@@ -159,8 +194,9 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
             posterURL: posterURL,
             backdropURL: backdropURL,
             director: director,
-            imdbRating: imdbRating,
-            imdbIsEstimated: imdbIsEstimated,
+            imdbRating: resolvedIMDb,
+            imdbIsEstimated: false,
+            tmdbRating: resolvedTMDB,
             tmdbRatingPercent: tmdbRatingPercent,
             genres: genres,
             cast: cast,
@@ -203,9 +239,14 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
         if !backdropURL.isEmpty { existing.backdropURL = backdropURL }
         if !director.isEmpty { existing.director = director }
         if !creators.isEmpty { existing.creators = creators }
-        if let imdbRating {
+        if !imdbIsEstimated, let imdbRating, imdbRating > 0 {
             existing.imdbRating = imdbRating
-            existing.imdbIsEstimated = imdbIsEstimated
+            existing.imdbIsEstimated = false
+        }
+        if let tmdbRating, tmdbRating > 0 {
+            existing.tmdbRating = tmdbRating
+        } else if imdbIsEstimated, let est = imdbRating, est > 0 {
+            existing.tmdbRating = est
         }
         if let tmdbRatingPercent {
             existing.tmdbRatingPercent = tmdbRatingPercent
@@ -362,14 +403,14 @@ enum BackupAndMarkdownService {
     }
 
     // MARK: - Markdown Checklist Parser
-    /// Parses lines matching `^\s*[-*]\s*\[([ xX])\]\s*(.+)$` with optional `<1..10>/10` rating and trailing comment.
+    /// Parses lines matching `^\s*[-*]\s*\[([ xX])\]\s*(.+)$` with optional `<0.5..10>/10` rating and trailing comment.
     static func parseMarkdown(_ text: String) -> [ParsedMarkdownEntry] {
         guard let lineRegex = try? NSRegularExpression(
             pattern: #"^\s*[-*]\s*\[([ xX])\]\s*(.+)$"#,
             options: []
         ),
         let ratingRegex = try? NSRegularExpression(
-            pattern: #"(?:^|\s)(10(?:[.,]0)?|[1-9](?:[.,][05])?)\s*/\s*10(?=\s|$)"#,
+            pattern: #"(?:^|\s)(10(?:[.,]0)?|0[.,]5|[1-9](?:[.,][05])?)\s*/\s*10(?=\s|$)"#,
             options: []
         ) else {
             return []
@@ -423,13 +464,26 @@ enum BackupAndMarkdownService {
             let (cleanTitle, yearHint) = extractTrailingYearHint(from: rawTitlePart)
             guard !cleanTitle.isEmpty else { continue }
 
+            // Detect explicit series hints inside the line (e.g. "(Serie)", "Season 1", "Staffel")
+            let lowerLine = rawLine.lowercased()
+            let detectedType: PreferredImportMediaType
+            if lowerLine.contains("(serie)") || lowerLine.contains("(series)") || lowerLine.contains("(tv)")
+                || lowerLine.contains("staffel") || lowerLine.contains("season") {
+                detectedType = .tv
+            } else if lowerLine.contains("(film)") || lowerLine.contains("(movie)") {
+                detectedType = .movie
+            } else {
+                detectedType = .auto
+            }
+
             entries.append(
                 ParsedMarkdownEntry(
                     title: cleanTitle,
                     yearHint: yearHint,
                     isWatched: isWatched,
                     userRating: parsedRating,
-                    userComment: parsedComment
+                    userComment: parsedComment,
+                    preferredType: detectedType
                 )
             )
         }
@@ -467,6 +521,15 @@ enum BackupAndMarkdownService {
         onProgress: ((Int, Int) -> Void)? = nil
     ) async -> MarkdownImportReport {
         let parsedEntries = parseMarkdown(text)
+        return await importMarkdownEntries(parsedEntries, into: context, onProgress: onProgress)
+    }
+
+    @MainActor
+    static func importMarkdownEntries(
+        _ parsedEntries: [ParsedMarkdownEntry],
+        into context: ModelContext,
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async -> MarkdownImportReport {
         guard !parsedEntries.isEmpty else {
             return MarkdownImportReport()
         }
@@ -497,7 +560,7 @@ enum BackupAndMarkdownService {
                 language: language
             )
 
-            // Match existing item by (tmdbID + mediaType) or case-insensitive title / originalTitle
+            // Match existing item by (tmdbID + mediaType) or case-insensitive title / originalTitle + mediaType
             let matchingExisting: Movie? = {
                 if let draft = resolvedDraft, draft.id > 0 {
                     if let byID = existingMovies.first(where: {
@@ -509,6 +572,9 @@ enum BackupAndMarkdownService {
                 let lowerParsed = entry.title.lowercased()
                 let lowerResolved = resolvedDraft?.title.lowercased()
                 return existingMovies.first(where: { item in
+                    if let draftType = resolvedDraft?.mediaType, item.mediaType != draftType {
+                        return false
+                    }
                     let itemTitle = item.title.lowercased()
                     let itemOrig = item.originalTitle.lowercased()
                     if itemTitle == lowerParsed || itemOrig == lowerParsed {
@@ -527,9 +593,7 @@ enum BackupAndMarkdownService {
                 }
                 if entry.isWatched {
                     existing.isWatched = true
-                    if existing.watchedDate == nil {
-                        existing.watchedDate = .now
-                    }
+                    // Do NOT fabricate today's date for undated Markdown imports!
                     existing.isWatchlist = false
                 } else if !existing.isWatched {
                     existing.isWatchlist = true
@@ -545,25 +609,26 @@ enum BackupAndMarkdownService {
             } else {
                 let newMovie: Movie
                 if let draft = resolvedDraft {
+                    // Strictly pass watchedDate: nil so undated [x] imports appear under "Ohne Datum / No Date"
                     newMovie = draft.toMovie(
                         isWatchlist: !entry.isWatched,
                         isWatched: entry.isWatched,
-                        watchedDate: entry.isWatched ? .now : nil,
+                        watchedDate: nil,
                         userRating: entry.userRating,
                         userComment: entry.userComment
                     )
                     newMovie.lastIndexedAt = .now
                 } else {
                     newMovie = Movie(
-                        mediaType: .movie,
+                        mediaType: entry.preferredType == .tv ? .tv : .movie,
                         tmdbID: nil,
                         imdbID: nil,
                         title: entry.title,
                         originalTitle: entry.title,
-                        releaseYear: entry.yearHint ?? Calendar.current.component(.year, from: .now),
+                        releaseYear: entry.yearHint ?? 0,
                         isWatchlist: !entry.isWatched,
                         isWatched: entry.isWatched,
-                        watchedDate: entry.isWatched ? .now : nil,
+                        watchedDate: nil,
                         userRating: entry.userRating,
                         userComment: entry.userComment
                     )
@@ -602,21 +667,40 @@ enum BackupAndMarkdownService {
         region: String,
         language: String
     ) async -> IndexedMediaDraft? {
-        // Offline mode: match SampleMovies.fallbackCatalog cleanly without forcing unrelated fallback[0]
         if tmdbKey.isEmpty {
-            return matchOfflineCatalog(title: entry.title, yearHint: entry.yearHint)
+            return matchOfflineCatalog(
+                title: entry.title,
+                yearHint: entry.yearHint,
+                preferredType: entry.preferredType
+            )
+        }
+
+        let searchFilter: MediaTypeFilter
+        switch entry.preferredType {
+        case .auto: searchFilter = .all
+        case .movie: searchFilter = .movies
+        case .tv: searchFilter = .series
         }
 
         guard let hits = try? await tmdbService.searchMulti(
             query: entry.title,
-            filter: .all,
+            filter: searchFilter,
             apiKey: tmdbKey,
             language: language
         ), !hits.isEmpty else {
-            return matchOfflineCatalog(title: entry.title, yearHint: entry.yearHint)
+            return matchOfflineCatalog(
+                title: entry.title,
+                yearHint: entry.yearHint,
+                preferredType: entry.preferredType
+            )
         }
 
-        let bestHit = selectBestHit(from: hits, targetTitle: entry.title, yearHint: entry.yearHint)
+        let bestHit = selectBestHit(
+            from: hits,
+            targetTitle: entry.title,
+            yearHint: entry.yearHint,
+            preferredType: entry.preferredType
+        )
         if let complete = try? await tmdbService.fetchCompleteMedia(
             tmdbID: bestHit.tmdbID,
             mediaType: bestHit.mediaType,
@@ -630,39 +714,92 @@ enum BackupAndMarkdownService {
         return bestHit.toMinimalDraft()
     }
 
+    /// Prioritizes Movies over TV Series on exact title ties (e.g. "Limitless" -> 2011 film instead of 2015 TV series)
+    /// unless the user explicitly specified TV or a year matching a TV series.
     private static func selectBestHit(
         from hits: [TMDBSearchHit],
         targetTitle: String,
-        yearHint: Int?
+        yearHint: Int?,
+        preferredType: PreferredImportMediaType
     ) -> TMDBSearchHit {
-        let lowerTarget = targetTitle.lowercased()
+        let lowerTarget = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        if let yearHint {
-            if let exactTitleAndYear = hits.first(where: {
-                $0.releaseYear == yearHint
-                    && ($0.title.lowercased() == lowerTarget || $0.originalTitle.lowercased() == lowerTarget)
-            }) {
-                return exactTitleAndYear
+        let scored: [(offset: Int, hit: TMDBSearchHit, score: Double)] = hits.enumerated().map { idx, hit in
+            var score = 0.0
+            let lowerTitle = hit.title.lowercased()
+            let lowerOrig = hit.originalTitle.lowercased()
+            let isExactTitle = (lowerTitle == lowerTarget || lowerOrig == lowerTarget)
+
+            if isExactTitle {
+                score += 600
+            } else if lowerTitle.hasPrefix(lowerTarget) || lowerOrig.hasPrefix(lowerTarget) {
+                score += 220
             }
-            if let sameYear = hits.first(where: { $0.releaseYear == yearHint }) {
-                return sameYear
+
+            if let yearHint {
+                if hit.releaseYear == yearHint {
+                    score += 500
+                } else if abs(hit.releaseYear - yearHint) == 1 {
+                    score += 80
+                }
             }
+
+            switch preferredType {
+            case .movie:
+                if hit.mediaType == .movie { score += 2000 }
+            case .tv:
+                if hit.mediaType == .tv { score += 2000 }
+            case .auto:
+                // Strong movie tie-breaker so iconic films beat TV spinoffs sharing the same title
+                if hit.mediaType == .movie {
+                    score += 260
+                }
+            }
+
+            if !hit.posterURL.isEmpty {
+                score += 80
+            }
+            if hit.voteCount > 0 {
+                score += min(150.0, log2(Double(hit.voteCount + 1)) * 12.0)
+            } else {
+                score -= 60
+            }
+            score -= Double(idx) * 3.0
+            return (idx, hit, score)
         }
 
-        if let exactTitle = hits.first(where: {
-            $0.title.lowercased() == lowerTarget || $0.originalTitle.lowercased() == lowerTarget
-        }) {
-            return exactTitle
-        }
-
-        return hits[0]
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.offset < rhs.offset
+            }
+            .first?.hit ?? hits[0]
     }
 
-    private static func matchOfflineCatalog(title: String, yearHint: Int?) -> IndexedMediaDraft? {
+    private static func matchOfflineCatalog(
+        title: String,
+        yearHint: Int?,
+        preferredType: PreferredImportMediaType
+    ) -> IndexedMediaDraft? {
         let q = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return nil }
 
-        if let exact = SampleMovies.fallbackCatalog.first(where: { draft in
+        let pool = SampleMovies.fallbackCatalog.filter { draft in
+            switch preferredType {
+            case .auto: return true
+            case .movie: return draft.mediaType == .movie
+            case .tv: return draft.mediaType == .tv
+            }
+        }
+
+        let sortedPool = pool.sorted { lhs, rhs in
+            if lhs.mediaType != rhs.mediaType && preferredType == .auto {
+                return lhs.mediaType == .movie
+            }
+            return lhs.releaseYear < rhs.releaseYear
+        }
+
+        if let exact = sortedPool.first(where: { draft in
             let titleMatch = draft.title.lowercased() == q || draft.originalTitle.lowercased() == q
             if let yearHint {
                 return titleMatch && draft.releaseYear == yearHint
@@ -672,7 +809,7 @@ enum BackupAndMarkdownService {
             return exact
         }
 
-        return SampleMovies.fallbackCatalog.first(where: { draft in
+        return sortedPool.first(where: { draft in
             draft.title.lowercased().contains(q) || draft.originalTitle.lowercased().contains(q)
         })
     }

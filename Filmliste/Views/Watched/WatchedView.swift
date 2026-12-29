@@ -2,20 +2,26 @@ import SwiftUI
 import SwiftData
 
 struct WatchedView: View {
-    @Query(
-        filter: #Predicate<Movie> { $0.isWatched },
-        sort: \Movie.watchedDate,
-        order: .reverse
-    ) private var watchedItems: [Movie]
+    @Query(sort: \Movie.addedAt, order: .reverse) private var allItems: [Movie]
+
+    @AppStorage(AppSettings.StorageKeys.watchedSort)
+    private var sortRaw: String = WatchedSort.date.rawValue
+
+    @Namespace private var zoomNamespace
 
     @State private var mediaTypeFilter: MediaTypeFilter = .all
     @State private var searchQuery: String = ""
 
-    private struct MonthGroup: Identifiable {
-        let id: String
-        let title: String
-        let sortDate: Date
-        let items: [Movie]
+    private var currentSort: WatchedSort {
+        WatchedSort(rawValue: sortRaw) ?? .date
+    }
+
+    private var stats: LibraryStatsSnapshot {
+        LibraryStatsService.compute(from: allItems)
+    }
+
+    private var watchedItems: [Movie] {
+        allItems.filter { $0.isWatched }
     }
 
     private var filteredItems: [Movie] {
@@ -32,233 +38,283 @@ struct WatchedView: View {
         }
     }
 
-    private var monthGroups: [MonthGroup] {
+    private struct DiarySection: Identifiable {
+        let id: String
+        let title: String
+        let sortDate: Date?
+        let items: [Movie]
+    }
+
+    private var dateSections: [DiarySection] {
         let calendar = Calendar.current
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "de_CH")
+        formatter.locale = AppSettings.shared.appLanguage.locale
         formatter.dateFormat = "MMMM yyyy"
 
-        var buckets: [String: (title: String, sortDate: Date, items: [Movie])] = [:]
+        var datedBuckets: [String: (title: String, sortDate: Date, items: [Movie])] = [:]
+        var undatedItems: [Movie] = []
 
         for item in filteredItems {
-            let effectiveDate = item.watchedDate ?? item.addedAt
-            let comps = calendar.dateComponents([.year, .month], from: effectiveDate)
+            guard let wDate = item.watchedDate else {
+                undatedItems.append(item)
+                continue
+            }
+            let comps = calendar.dateComponents([.year, .month], from: wDate)
             let year = comps.year ?? 1970
             let month = comps.month ?? 1
             let key = String(format: "%04d-%02d", year, month)
-            let monthStart = calendar.date(from: comps) ?? effectiveDate
+            let monthStart = calendar.date(from: comps) ?? wDate
 
-            if buckets[key] == nil {
+            if datedBuckets[key] == nil {
                 let rawTitle = formatter.string(from: monthStart)
                 let capitalized = rawTitle.prefix(1).uppercased() + rawTitle.dropFirst()
-                buckets[key] = (title: capitalized, sortDate: monthStart, items: [item])
+                datedBuckets[key] = (title: capitalized, sortDate: monthStart, items: [item])
             } else {
-                buckets[key]?.items.append(item)
+                datedBuckets[key]?.items.append(item)
             }
         }
 
-        return buckets.map { key, value in
-            let sortedItems = value.items.sorted { lhs, rhs in
-                (lhs.watchedDate ?? lhs.addedAt) > (rhs.watchedDate ?? rhs.addedAt)
+        var result: [DiarySection] = datedBuckets.map { key, value in
+            let sorted = value.items.sorted { lhs, rhs in
+                (lhs.watchedDate ?? .distantPast) > (rhs.watchedDate ?? .distantPast)
             }
-            return MonthGroup(
+            return DiarySection(
                 id: key,
                 title: value.title,
                 sortDate: value.sortDate,
-                items: sortedItems
+                items: sorted
             )
         }
-        .sorted { $0.sortDate > $1.sortDate }
-    }
+        .sorted { ($0.sortDate ?? .distantPast) > ($1.sortDate ?? .distantPast) }
 
-    // MARK: - Summary Stats
-    private var moviesCount: Int {
-        watchedItems.filter { $0.mediaType == .movie }.count
-    }
-
-    private var seriesCount: Int {
-        watchedItems.filter { $0.mediaType == .tv }.count
-    }
-
-    private var averagePersonalRatingText: String {
-        let ratings = watchedItems.compactMap { $0.userRating }
-        guard !ratings.isEmpty else { return "–" }
-        let avg = ratings.reduce(0.0, +) / Double(ratings.count)
-        return "\(RatingFormatter.average(avg))/10"
-    }
-
-    private var totalWatchedDurationText: String {
-        let totalMinutes = watchedItems.reduce(0) { $0 + $1.watchedMinutes }
-        guard totalMinutes > 0 else { return "0 Std." }
-        let totalHours = totalMinutes / 60
-        let days = totalHours / 24
-        let remHours = totalHours % 24
-        if days > 0 {
-            return remHours > 0 ? "\(days) Tg. \(remHours) Std." : "\(days) Tg."
+        if !undatedItems.isEmpty {
+            let sortedUndated = undatedItems.sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+            result.append(
+                DiarySection(
+                    id: "undated",
+                    title: L10n.noDate,
+                    sortDate: nil,
+                    items: sortedUndated
+                )
+            )
         }
-        let mins = totalMinutes % 60
-        if totalHours > 0 {
-            return "\(totalHours) Std."
-        }
-        return "\(mins) Min."
+
+        return result
     }
 
-    private static let rowDateFormatter: DateFormatter = {
+    private var globallySortedItems: [Movie] {
+        switch currentSort {
+        case .date:
+            return filteredItems
+        case .myRating:
+            return filteredItems.sorted { lhs, rhs in
+                switch (lhs.userRating, rhs.userRating) {
+                case let (l?, r?):
+                    return l == r
+                        ? lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                        : l > r
+                case (.some, .none): return true
+                case (.none, .some): return false
+                case (.none, .none):
+                    return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                }
+            }
+        case .imdb:
+            return filteredItems.sorted { lhs, rhs in
+                let l = lhs.verifiedIMDbRating ?? lhs.displayTMDBRating
+                let r = rhs.verifiedIMDbRating ?? rhs.displayTMDBRating
+                switch (l, r) {
+                case let (lv?, rv?):
+                    return lv == rv
+                        ? lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                        : lv > rv
+                case (.some, .none): return true
+                case (.none, .some): return false
+                case (.none, .none):
+                    return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                }
+            }
+        case .title:
+            return filteredItems.sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+        }
+    }
+
+    private func formatRowDate(_ date: Date) -> String {
         let df = DateFormatter()
-        df.locale = Locale(identifier: "de_CH")
-        df.dateFormat = "dd.MM.yyyy"
-        return df
-    }()
+        df.locale = AppSettings.shared.appLanguage.locale
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df.string(from: date)
+    }
 
     var body: some View {
+        let snapshot = stats
+
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    statsHeaderCard
+                VStack(alignment: .leading, spacing: 14) {
+                    // Sleek single-row summary strip (same single-source-of-truth stats as Profile!)
+                    compactSummaryStrip(snapshot)
 
                     mediaTypeFilterBar
 
                     if filteredItems.isEmpty {
                         emptyWatchedState
-                            .padding(.top, 36)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 22) {
-                            ForEach(monthGroups) { group in
+                            .padding(.top, 42)
+                    } else if currentSort == .date {
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(dateSections) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(alignment: .firstTextBaseline) {
-                                        Text(group.title)
+                                        Text(section.title)
                                             .font(.headline)
                                             .foregroundStyle(AppTheme.textPrimary)
 
                                         Spacer()
 
-                                        Text(group.items.count == 1 ? "1 Eintrag" : "\(group.items.count) Einträge")
+                                        Text(L10n.entries(section.items.count))
                                             .font(.caption.weight(.medium))
+                                            .monospacedDigit()
                                             .foregroundStyle(AppTheme.textTertiary)
                                     }
-                                    .padding(.horizontal, 4)
+                                    .padding(.horizontal, 2)
 
                                     VStack(spacing: 10) {
-                                        ForEach(group.items) { item in
-                                            NavigationLink {
-                                                MediaDetailView(movie: item)
-                                            } label: {
-                                                watchedRow(item)
-                                            }
-                                            .buttonStyle(.plain)
+                                        ForEach(section.items) { item in
+                                            watchedLinkRow(item)
                                         }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(globallySortedItems) { item in
+                                watchedLinkRow(item)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 4)
                 .padding(.bottom, 28)
             }
             .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle("Gesehen")
+            .navigationTitle(L10n.tabWatched)
             .searchable(
                 text: $searchQuery,
                 placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "Verlauf durchsuchen"
+                prompt: L10n.watchedSearchPrompt
             )
-        }
-    }
-
-    // MARK: - Stats Header
-    private var statsHeaderCard: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                statCell(
-                    title: "Gesehen",
-                    value: "\(watchedItems.count)",
-                    subtitle: "\(moviesCount) Filme • \(seriesCount) Serien"
-                )
-
-                statCell(
-                    title: "Ø Bewertung",
-                    value: averagePersonalRatingText,
-                    subtitle: "Persönlicher Schnitt"
-                )
-            }
-
-            HStack(spacing: 10) {
-                statCell(
-                    title: "Gesamtlaufzeit",
-                    value: totalWatchedDurationText,
-                    subtitle: "Geschaute Spielzeit"
-                )
-
-                statCell(
-                    title: "Favoriten",
-                    value: "\(watchedItems.filter { $0.isFavorite }.count)",
-                    subtitle: "Mit Herz markiert"
-                )
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker(L10n.sorting, selection: $sortRaw) {
+                            ForEach(WatchedSort.allCases) { option in
+                                Label(option.localizedTitle, systemImage: option.symbol)
+                                    .tag(option.rawValue)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundStyle(currentSort != .date ? AppTheme.accent : AppTheme.textPrimary)
+                    }
+                    .accessibilityLabel(L10n.sort)
+                }
             }
         }
     }
 
-    private func statCell(title: String, value: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.textSecondary)
-                .lineLimit(1)
-
-            Text(value)
-                .font(.system(size: 20, weight: .bold, design: .rounded))
-                .monospacedDigit()
+    // MARK: - Single-Row Summary Strip
+    private func compactSummaryStrip(_ snapshot: LibraryStatsSnapshot) -> some View {
+        HStack(spacing: 8) {
+            Text("\(snapshot.watchedCount) \(L10n.watchedLower)")
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .fontWeight(.semibold)
 
-            Text(subtitle)
-                .font(.caption2)
+            Text("•")
                 .foregroundStyle(AppTheme.textTertiary)
-                .lineLimit(1)
+
+            HStack(spacing: 3) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(AppTheme.warmGold)
+                Text("Ø \(snapshot.formattedAverageRating)")
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+
+            Text("•")
+                .foregroundStyle(AppTheme.textTertiary)
+
+            Text(snapshot.formattedWatchDuration)
+                .foregroundStyle(AppTheme.textSecondary)
+
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .font(.subheadline)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.82)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .background(
             AppTheme.surface,
-            in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
     }
 
-    // MARK: - Media Type Filter Pills
+    // MARK: - Liquid Glass Filter Pills
     private var mediaTypeFilterBar: some View {
-        HStack(spacing: 8) {
-            ForEach(MediaTypeFilter.allCases) { option in
-                let isSelected = mediaTypeFilter == option
-                Button {
-                    Haptics.selection()
-                    withAnimation(.snappy(duration: 0.2)) {
-                        mediaTypeFilter = option
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(MediaTypeFilter.allCases) { option in
+                        let isSelected = mediaTypeFilter == option
+                        Button {
+                            Haptics.selection()
+                            withAnimation(.snappy(duration: 0.2)) {
+                                mediaTypeFilter = option
+                            }
+                        } label: {
+                            Text(option.localizedTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7.5)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .floatingGlassCapsule(isSelected: isSelected, interactive: true)
+                        }
+                        .buttonStyle(.plain)
                     }
-                } label: {
-                    Text(option.rawValue)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7.5)
-                        .background(
-                            isSelected ? Color.white : AppTheme.surfaceElevated,
-                            in: Capsule(style: .continuous)
-                        )
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.plain)
             }
-            Spacer()
+            .padding(.vertical, 2)
         }
     }
 
-    // MARK: - Watched Row
+    // MARK: - Row Builder
+    private func watchedLinkRow(_ item: Movie) -> some View {
+        let transitionID = "watched-\(item.id.uuidString)"
+        return NavigationLink {
+            MediaDetailView(
+                movie: item,
+                zoomSourceID: transitionID,
+                zoomNamespace: zoomNamespace
+            )
+        } label: {
+            watchedRow(item)
+                .matchedTransitionSource(id: transitionID, in: zoomNamespace)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func watchedRow(_ item: Movie) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             CachedPosterView(
                 urlString: item.posterURL,
                 fallbackTitle: item.title,
@@ -266,9 +322,9 @@ struct WatchedView: View {
                 mediaType: item.mediaType,
                 showFallbackTitle: false
             )
-            .frame(width: 56, height: 84)
+            .frame(width: 52, height: 78)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(item.title)
                         .font(.body.weight(.semibold))
@@ -277,18 +333,20 @@ struct WatchedView: View {
 
                     if item.isFavorite {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(AppTheme.favorite)
                     }
 
                     Spacer(minLength: 4)
 
-                    Text(Self.rowDateFormatter.string(from: item.watchedDate ?? item.addedAt))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.textTertiary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                    if let wDate = item.watchedDate {
+                        Text(formatRowDate(wDate))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
 
                 HStack(spacing: 6) {
@@ -296,9 +354,11 @@ struct WatchedView: View {
                         MediaTypeBadge(mediaType: .tv, compact: true)
                     }
 
-                    if let imdb = item.imdbRating, imdb > 0 {
-                        IMDbBadge(score: imdb, isEstimated: item.imdbIsEstimated, compact: true)
-                    }
+                    MediaScoreBadge(
+                        imdbScore: item.verifiedIMDbRating,
+                        tmdbScore: item.displayTMDBRating,
+                        compact: true
+                    )
 
                     if let myRating = item.userRating {
                         PersonalRatingBadge(rating: myRating, compact: true)
@@ -315,19 +375,19 @@ struct WatchedView: View {
 
                 let trimmedComment = item.userComment.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedComment.isEmpty {
-                    Text("«\(trimmedComment)»")
+                    Text(trimmedComment)
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(2)
-                        .padding(.top, 1)
+                        .lineLimit(1)
                 }
             }
         }
-        .padding(12)
+        .padding(11)
         .background(
             AppTheme.surface,
             in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
         )
+        .contentShape(Rectangle())
     }
 
     private var emptyWatchedState: some View {
@@ -336,19 +396,15 @@ struct WatchedView: View {
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(AppTheme.textTertiary)
 
-            Text(watchedItems.isEmpty ? "Noch nichts als gesehen markiert" : "Keine Treffer")
+            Text(watchedItems.isEmpty ? L10n.watchedEmptyTitle : L10n.noMatches)
                 .font(.headline)
                 .foregroundStyle(AppTheme.textPrimary)
 
-            Text(
-                watchedItems.isEmpty
-                    ? "Markiere Filme oder Serien als gesehen, um dein chronologisches Tagebuch aufzubauen."
-                    : "Passe deine Suche oder den gewählten Medientyp an."
-            )
-            .font(.subheadline)
-            .foregroundStyle(AppTheme.textSecondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 28)
+            Text(watchedItems.isEmpty ? L10n.watchedEmptySubtitle : L10n.emptyFilterMessage)
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity)
     }

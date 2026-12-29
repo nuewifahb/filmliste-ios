@@ -1,5 +1,12 @@
 import SwiftData
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+private enum ActiveFileImportKind {
+    case markdown
+    case json
+}
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -7,12 +14,15 @@ struct SettingsView: View {
     @Query(sort: \Movie.addedAt, order: .reverse) private var libraryItems: [Movie]
 
     @Bindable private var settings = AppSettings.shared
-    @AppStorage(AppSettings.StorageKeys.libraryViewMode) private var libraryViewModeRaw: String = LibraryViewMode.grid.rawValue
+    @AppStorage(AppSettings.StorageKeys.libraryViewMode)
+    private var libraryViewModeRaw: String = LibraryViewMode.grid.rawValue
 
+    // API key visibility
     @State private var showTMDBKey: Bool = false
     @State private var showOMDbKey: Bool = false
     @State private var showMagnetKey: Bool = false
 
+    // Connection tests & batch refresh
     @State private var isTestingTMDB: Bool = false
     @State private var tmdbTestMessage: String?
     @State private var tmdbTestSucceeded: Bool = false
@@ -26,6 +36,22 @@ struct SettingsView: View {
     @State private var batchProgressTotal: Int = 0
     @State private var batchFinishedMessage: String?
 
+    // Data & Backup state (moved back into Settings)
+    @State private var showingMarkdownPasteSheet: Bool = false
+    @State private var activeFileImportKind: ActiveFileImportKind = .markdown
+    @State private var showingFileImporter: Bool = false
+    @State private var markdownExportDocument = TextFileDocument(text: "")
+    @State private var showingMarkdownExporter: Bool = false
+    @State private var jsonExportDocument = JSONBackupFileDocument(data: Data())
+    @State private var showingJSONExporter: Bool = false
+    @State private var isImportingFile: Bool = false
+    @State private var importProgressCurrent: Int = 0
+    @State private var importProgressTotal: Int = 0
+    @State private var dataBannerMessage: String?
+    @State private var dataBannerSucceeded: Bool = true
+    @State private var copiedMarkdownFeedback: Bool = false
+
+    // Cache & Reset
     @State private var cacheSizeBytes: Int64 = 0
     @State private var showResetConfirmation: Bool = false
 
@@ -35,23 +61,39 @@ struct SettingsView: View {
     private var selectedViewMode: Binding<LibraryViewMode> {
         Binding(
             get: { LibraryViewMode(rawValue: libraryViewModeRaw) ?? .grid },
-            set: { newValue in
-                libraryViewModeRaw = newValue.rawValue
-            }
+            set: { libraryViewModeRaw = $0.rawValue }
         )
+    }
+
+    private var currentMarkdownString: String {
+        BackupAndMarkdownService.exportMarkdown(items: libraryItems)
+    }
+
+    private var importerAllowedTypes: [UTType] {
+        switch activeFileImportKind {
+        case .markdown:
+            var types: [UTType] = [.plainText, .utf8PlainText]
+            if let md = UTType(filenameExtension: "md") {
+                types.insert(md, at: 0)
+            }
+            return types
+        case .json:
+            return [.json]
+        }
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                appearanceAndRegionSection
+                languageAndDisplaySection
+                dataAndBackupSection
                 metadataAPIsSection
                 magnetIndexerSection
-                storageAndDataSection
+                storageSection
             }
             .scrollContentBackground(.hidden)
             .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle("Einstellungen")
+            .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -59,7 +101,7 @@ struct SettingsView: View {
                         Haptics.light()
                         dismiss()
                     } label: {
-                        Text("Fertig")
+                        Text(L10n.done)
                             .fontWeight(.semibold)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -69,67 +111,296 @@ struct SettingsView: View {
             .task {
                 await reloadCacheSize()
             }
+            .sheet(isPresented: $showingMarkdownPasteSheet) {
+                MarkdownImportSheet { report in
+                    presentImportSummary(report: report, sourceLabel: "Markdown")
+                }
+            }
+            .fileImporter(
+                isPresented: $showingFileImporter,
+                allowedContentTypes: importerAllowedTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                handleImportedFile(result)
+            }
+            .fileExporter(
+                isPresented: $showingMarkdownExporter,
+                document: markdownExportDocument,
+                contentType: .plainText,
+                defaultFilename: "Filmliste.md"
+            ) { result in
+                switch result {
+                case .success:
+                    Haptics.success()
+                    showDataBanner("Filmliste.md ✓", succeeded: true)
+                case .failure(let error):
+                    showDataBanner(error.localizedDescription, succeeded: false)
+                }
+            }
+            .fileExporter(
+                isPresented: $showingJSONExporter,
+                document: jsonExportDocument,
+                contentType: .json,
+                defaultFilename: "Filmliste-Backup.json"
+            ) { result in
+                switch result {
+                case .success:
+                    Haptics.success()
+                    showDataBanner("Filmliste-Backup.json ✓", succeeded: true)
+                case .failure(let error):
+                    showDataBanner(error.localizedDescription, succeeded: false)
+                }
+            }
             .confirmationDialog(
-                "Gesamte Bibliothek unwiderruflich löschen?",
+                L10n.resetLibraryConfirmTitle,
                 isPresented: $showResetConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Bibliothek zurücksetzen", role: .destructive) {
+                Button(L10n.resetLibrary, role: .destructive) {
                     resetLibrary()
                 }
-                Button("Abbrechen", role: .cancel) {}
+                Button(L10n.cancel, role: .cancel) {}
             } message: {
-                Text("Alle gespeicherten Filme, Serien, Bewertungen und Notizen auf diesem Gerät werden gelöscht. Erstelle vorher ein Backup im Profil-Tab.")
+                Text(L10n.resetLibraryConfirmMessage)
             }
         }
         .preferredColorScheme(.dark)
+        .tint(AppTheme.accent)
+        .environment(\.locale, settings.appLanguage.locale)
     }
 
-    // MARK: - 1. Darstellung & Region
-    private var appearanceAndRegionSection: some View {
+    // MARK: - 1. Language (Deutsch / English) & Display
+    private var languageAndDisplaySection: some View {
         Section {
-            Picker("Streaming-Region", selection: $settings.watchRegion) {
+            Picker(L10n.languageLabel, selection: $settings.appLanguage) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: settings.appLanguage) { _, _ in
+                Haptics.selection()
+            }
+
+            Toggle(L10n.syncTMDBLanguage, isOn: $settings.syncMetadataWithAppLanguage)
+                .tint(AppTheme.accent)
+
+            if !settings.syncMetadataWithAppLanguage {
+                Picker(L10n.metadataLanguage, selection: $settings.languageCode) {
+                    ForEach(MetadataLanguage.all) { lang in
+                        Text(L10n.metadataLanguageName(code: lang.code, fallback: lang.name))
+                            .tag(lang.code)
+                    }
+                }
+            }
+
+            Picker(L10n.streamingRegion, selection: $settings.watchRegion) {
                 ForEach(WatchRegion.all) { region in
-                    Text("\(region.name) (\(region.code))")
+                    Text("\(L10n.regionName(code: region.code, fallback: region.name)) (\(region.code))")
                         .tag(region.code)
                 }
             }
 
-            Picker("Metadaten-Sprache", selection: $settings.languageCode) {
-                ForEach(MetadataLanguage.all) { lang in
-                    Text(lang.name)
-                        .tag(lang.code)
-                }
-            }
-
-            Picker("Standard-Ansicht", selection: selectedViewMode) {
+            Picker(L10n.defaultView, selection: selectedViewMode) {
                 ForEach(LibraryViewMode.allCases) { mode in
-                    Label(mode.label, systemImage: mode.symbol)
+                    Label(mode.localizedTitle, systemImage: mode.symbol)
                         .tag(mode)
                 }
             }
         } header: {
-            Text("Darstellung & Region")
+            Text(L10n.sectionLanguageAndDisplay)
         } footer: {
-            Text("Bestimmt, für welches Land Streaming-Anbieter (z. B. Schweiz CH) und Beschreibungen geladen werden.")
+            Text(L10n.displayFooter)
         }
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 2. Metadaten-APIs
+    // MARK: - 2. Data & Backup (Moved Back Into Settings!)
+    private var dataAndBackupSection: some View {
+        let mdString = currentMarkdownString
+
+        return Section {
+            if let dataBannerMessage {
+                statusRow(message: dataBannerMessage, succeeded: dataBannerSucceeded)
+            }
+
+            if isImportingFile {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(L10n.importingProgress)
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        if importProgressTotal > 0 {
+                            Text("\(importProgressCurrent)/\(importProgressTotal)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    if importProgressTotal > 0 {
+                        ProgressView(
+                            value: Double(importProgressCurrent),
+                            total: Double(max(1, importProgressTotal))
+                        )
+                        .tint(AppTheme.accent)
+                    }
+                }
+            }
+
+            // Markdown Import
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.markdownImport)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                HStack(spacing: 8) {
+                    actionChipButton(title: L10n.pasteText, symbol: "doc.on.clipboard") {
+                        showingMarkdownPasteSheet = true
+                    }
+                    actionChipButton(title: L10n.pickFile, symbol: "folder") {
+                        activeFileImportKind = .markdown
+                        showingFileImporter = true
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+
+            // Markdown Export
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.markdownExport)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                HStack(spacing: 8) {
+                    actionChipButton(title: L10n.saveFile, symbol: "arrow.down.doc", disabled: libraryItems.isEmpty) {
+                        markdownExportDocument = TextFileDocument(text: mdString)
+                        showingMarkdownExporter = true
+                    }
+
+                    actionChipButton(
+                        title: copiedMarkdownFeedback ? L10n.copiedClipboard : L10n.copyChecklist,
+                        symbol: copiedMarkdownFeedback ? "checkmark" : "doc.on.doc",
+                        highlighted: copiedMarkdownFeedback,
+                        disabled: libraryItems.isEmpty
+                    ) {
+                        UIPasteboard.general.string = mdString
+                        Haptics.success()
+                        withAnimation(.snappy(duration: 0.18)) {
+                            copiedMarkdownFeedback = true
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(1600))
+                            withAnimation(.snappy(duration: 0.2)) {
+                                copiedMarkdownFeedback = false
+                            }
+                        }
+                    }
+
+                    if !libraryItems.isEmpty {
+                        ShareLink(item: mdString, preview: SharePreview("Filmliste.md")) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 38, height: 34)
+                                .background(
+                                    AppTheme.surfaceElevated,
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+
+            // JSON Full Backup
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.jsonBackup)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                HStack(spacing: 8) {
+                    actionChipButton(title: L10n.saveBackup, symbol: "externaldrive.badge.checkmark", disabled: libraryItems.isEmpty) {
+                        exportFullJSONBackup()
+                    }
+
+                    actionChipButton(title: L10n.restoreBackup, symbol: "arrow.clockwise.circle") {
+                        activeFileImportKind = .json
+                        showingFileImporter = true
+                    }
+
+                    if let jsonData = try? BackupAndMarkdownService.exportJSONData(items: libraryItems),
+                       let jsonText = String(data: jsonData, encoding: .utf8),
+                       !libraryItems.isEmpty {
+                        ShareLink(item: jsonText, preview: SharePreview("Filmliste-Backup.json")) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 38, height: 34)
+                                .background(
+                                    AppTheme.surfaceElevated,
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text(L10n.sectionDataBackup)
+        } footer: {
+            Text(L10n.markdownFooter)
+        }
+        .listRowBackground(AppTheme.surface)
+    }
+
+    private func actionChipButton(
+        title: String,
+        symbol: String,
+        highlighted: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+            }
+            .foregroundStyle(highlighted ? Color.black : (disabled ? AppTheme.textTertiary : AppTheme.textPrimary))
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(
+                highlighted ? AppTheme.accent : AppTheme.surfaceElevated,
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    // MARK: - 3. Metadata APIs
     private var metadataAPIsSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text("TMDB API-Key oder v4 Read-Token")
+                Text(L10n.tmdbKeyLabel)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.textSecondary)
 
                 HStack(spacing: 8) {
                     Group {
                         if showTMDBKey {
-                            TextField("TMDB API-Key eingeben", text: $settings.tmdbAPIKey)
+                            TextField(L10n.tmdbKeyPlaceholder, text: $settings.tmdbAPIKey)
                         } else {
-                            SecureField("TMDB API-Key eingeben", text: $settings.tmdbAPIKey)
+                            SecureField(L10n.tmdbKeyPlaceholder, text: $settings.tmdbAPIKey)
                         }
                     }
                     .textInputAutocapitalization(.never)
@@ -156,7 +427,7 @@ struct SettingsView: View {
                     } else {
                         Image(systemName: "network")
                     }
-                    Text("TMDB-Verbindung testen")
+                    Text(L10n.testTMDB)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer()
@@ -169,16 +440,16 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("OMDb API-Key (optional für exakte IMDb-Werte)")
+                Text(L10n.omdbKeyLabel)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.textSecondary)
 
                 HStack(spacing: 8) {
                     Group {
                         if showOMDbKey {
-                            TextField("OMDb API-Key (optional)", text: $settings.omdbAPIKey)
+                            TextField(L10n.omdbKeyPlaceholder, text: $settings.omdbAPIKey)
                         } else {
-                            SecureField("OMDb API-Key (optional)", text: $settings.omdbAPIKey)
+                            SecureField(L10n.omdbKeyPlaceholder, text: $settings.omdbAPIKey)
                         }
                     }
                     .textInputAutocapitalization(.never)
@@ -195,26 +466,26 @@ struct SettingsView: View {
                 }
             }
         } header: {
-            Text("Metadaten-APIs")
+            Text(L10n.sectionMetadataAPIs)
         } footer: {
-            Text("Ohne OMDb API-Key nutzt Filmliste automatisch die TMDB-Wertung als IMDb-Schätzung.")
+            Text(L10n.omdbFooter)
         }
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 3. Magnet-Indexer (CH Eigengebrauch)
+    // MARK: - 4. Magnet Indexer
     private var magnetIndexerSection: some View {
         Section {
-            Picker("Modus", selection: $settings.magnetMode) {
+            Picker(L10n.modeLabel, selection: $settings.magnetMode) {
                 ForEach(MagnetProviderMode.allCases) { mode in
-                    Text(mode.rawValue)
+                    Text(mode.localizedTitle)
                         .tag(mode)
                 }
             }
 
             if settings.magnetMode != .disabled {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Endpoint-URL")
+                    Text(L10n.endpointLabel)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AppTheme.textSecondary)
 
@@ -231,16 +502,16 @@ struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("API-Key (optional)")
+                    Text(L10n.apiKeyOptional)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AppTheme.textSecondary)
 
                     HStack(spacing: 8) {
                         Group {
                             if showMagnetKey {
-                                TextField("Indexer API-Key", text: $settings.magnetAPIKey)
+                                TextField("API-Key", text: $settings.magnetAPIKey)
                             } else {
-                                SecureField("Indexer API-Key", text: $settings.magnetAPIKey)
+                                SecureField("API-Key", text: $settings.magnetAPIKey)
                             }
                         }
                         .textInputAutocapitalization(.never)
@@ -259,7 +530,7 @@ struct SettingsView: View {
 
                 Stepper(value: $settings.magnetMaxResults, in: 3...25) {
                     HStack {
-                        Text("Max. Ergebnisse")
+                        Text(L10n.maxResults)
                         Spacer()
                         Text("\(settings.magnetMaxResults)")
                             .monospacedDigit()
@@ -277,7 +548,7 @@ struct SettingsView: View {
                         } else {
                             Image(systemName: "bolt.horizontal.circle")
                         }
-                        Text("Indexer testen")
+                        Text(L10n.testIndexer)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                         Spacer()
@@ -301,7 +572,7 @@ struct SettingsView: View {
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
                         }
-                        Text("Alle Metadaten & Streams aktualisieren")
+                        Text(L10n.refreshAllLibrary)
                             .lineLimit(1)
 
                         Spacer()
@@ -328,18 +599,18 @@ struct SettingsView: View {
                 statusRow(message: batchFinishedMessage, succeeded: true)
             }
         } header: {
-            Text("Magnet-Indexer (CH Eigengebrauch)")
+            Text(L10n.sectionMagnetIndexer)
         } footer: {
-            Text("Unterstützt Prowlarr/Jackett (Torznab) sowie eigene JSON-Endpoints. Es werden ausschliesslich magnet:?xt=urn:btih:… Links gespeichert.")
+            Text(L10n.indexerFooter)
         }
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 4. Speicher & Daten
-    private var storageAndDataSection: some View {
+    // MARK: - 5. Storage
+    private var storageSection: some View {
         Section {
             HStack {
-                Text("Poster-Cache")
+                Text(L10n.posterCache)
                 Spacer()
                 Text(ImageCacheService.formattedByteCount(cacheSizeBytes))
                     .monospacedDigit()
@@ -353,21 +624,21 @@ struct SettingsView: View {
                     await reloadCacheSize()
                 }
             } label: {
-                Label("Bild-Cache leeren", systemImage: "trash.slash")
+                Label(L10n.clearCache, systemImage: "trash.slash")
             }
 
             Button(role: .destructive) {
                 Haptics.medium()
                 showResetConfirmation = true
             } label: {
-                Label("Bibliothek zurücksetzen", systemImage: "trash")
+                Label(L10n.resetLibrary, systemImage: "trash")
                     .foregroundStyle(AppTheme.red)
             }
             .disabled(libraryItems.isEmpty)
         } header: {
-            Text("Speicher & Daten")
+            Text(L10n.sectionStorage)
         } footer: {
-            Text("\(libraryItems.count) Einträge aktuell in SwiftData gespeichert.")
+            Text(L10n.entries(libraryItems.count))
         }
         .listRowBackground(AppTheme.surface)
     }
@@ -375,10 +646,98 @@ struct SettingsView: View {
     private func statusRow(message: String, succeeded: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(succeeded ? AppTheme.green : AppTheme.amber)
+                .foregroundStyle(succeeded ? AppTheme.seederGreen : AppTheme.amber)
             Text(message)
                 .font(.caption)
                 .foregroundStyle(AppTheme.textSecondary)
+        }
+    }
+
+    // MARK: - Data & Backup Helpers
+    private func exportFullJSONBackup() {
+        do {
+            let data = try BackupAndMarkdownService.exportJSONData(items: libraryItems)
+            jsonExportDocument = JSONBackupFileDocument(data: data)
+            showingJSONExporter = true
+        } catch {
+            showDataBanner(error.localizedDescription, succeeded: false)
+        }
+    }
+
+    private func handleImportedFile(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            showDataBanner(error.localizedDescription, succeeded: false)
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let kind = activeFileImportKind
+
+            let accessed = url.startAccessingSecurityScopedResource()
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                showDataBanner(error.localizedDescription, succeeded: false)
+                return
+            }
+            if accessed { url.stopAccessingSecurityScopedResource() }
+
+            switch kind {
+            case .json:
+                do {
+                    let report = try BackupAndMarkdownService.importJSONData(data, into: modelContext)
+                    presentImportSummary(report: report, sourceLabel: "Backup")
+                } catch {
+                    showDataBanner(error.localizedDescription, succeeded: false)
+                }
+
+            case .markdown:
+                let text = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .isoLatin1)
+                    ?? ""
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    showDataBanner("Empty Markdown file.", succeeded: false)
+                    return
+                }
+
+                isImportingFile = true
+                importProgressCurrent = 0
+                importProgressTotal = 0
+
+                Task {
+                    let report = await BackupAndMarkdownService.importMarkdown(
+                        text,
+                        into: modelContext,
+                        onProgress: { current, total in
+                            Task { @MainActor in
+                                importProgressCurrent = current
+                                importProgressTotal = total
+                            }
+                        }
+                    )
+                    isImportingFile = false
+                    presentImportSummary(report: report, sourceLabel: "Markdown")
+                }
+            }
+        }
+    }
+
+    private func presentImportSummary(report: MarkdownImportReport, sourceLabel: String) {
+        Haptics.success()
+        let msg = L10n.importSummary(
+            source: sourceLabel,
+            added: report.added,
+            updated: report.updated,
+            skipped: report.skipped
+        )
+        showDataBanner(msg, succeeded: true)
+    }
+
+    private func showDataBanner(_ message: String, succeeded: Bool) {
+        withAnimation(.snappy(duration: 0.2)) {
+            dataBannerMessage = message
+            dataBannerSucceeded = succeeded
         }
     }
 
@@ -404,16 +763,16 @@ struct SettingsView: View {
             isTestingTMDB = false
             if hits.isEmpty {
                 tmdbTestSucceeded = false
-                tmdbTestMessage = "Verbindung hergestellt, aber keine Treffer erhalten."
+                tmdbTestMessage = "0 results."
             } else {
                 Haptics.success()
                 tmdbTestSucceeded = true
-                tmdbTestMessage = "TMDB aktiv (\(hits.count) Treffer geladen)."
+                tmdbTestMessage = "TMDB OK (\(hits.count))"
             }
         } catch {
             isTestingTMDB = false
             tmdbTestSucceeded = false
-            tmdbTestMessage = "Fehler: \(error.localizedDescription)"
+            tmdbTestMessage = error.localizedDescription
         }
     }
 
@@ -438,11 +797,7 @@ struct SettingsView: View {
             isTestingMagnet = false
             Haptics.success()
             magnetTestSucceeded = true
-            if links.isEmpty {
-                magnetTestMessage = "Erreichbar, keine Magnet-Links für Testabfrage gefunden."
-            } else {
-                magnetTestMessage = "Erfolgreich: \(links.count) Magnet-Links empfangen."
-            }
+            magnetTestMessage = "OK (\(links.count))"
         } catch {
             isTestingMagnet = false
             magnetTestSucceeded = false
@@ -470,7 +825,7 @@ struct SettingsView: View {
 
         isBatchRefreshing = false
         Haptics.success()
-        batchFinishedMessage = "\(items.count) Titel erfolgreich aktualisiert."
+        batchFinishedMessage = "✓ \(L10n.titles(items.count))"
         await reloadCacheSize()
     }
 

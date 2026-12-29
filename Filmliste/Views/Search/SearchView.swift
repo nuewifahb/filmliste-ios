@@ -8,6 +8,8 @@ struct SearchView: View {
     @Bindable private var settings = AppSettings.shared
     @AppStorage(AppSettings.StorageKeys.recentSearches) private var recentSearchesJSON: String = "[]"
 
+    @Namespace private var zoomNamespace
+
     @State private var query: String = ""
     @State private var filter: MediaTypeFilter = .all
     @State private var searchResults: [TMDBSearchHit] = []
@@ -15,7 +17,6 @@ struct SearchView: View {
     @State private var isSearching: Bool = false
     @State private var isLoadingTrending: Bool = false
     @State private var searchErrorMessage: String?
-    @State private var selectedHit: TMDBSearchHit?
     @State private var showingSettings: Bool = false
 
     private let tmdbService = TMDBService()
@@ -73,13 +74,10 @@ struct SearchView: View {
             }
             .background(AppTheme.background.ignoresSafeArea())
             .scrollDismissesKeyboard(.immediately)
-            .navigationTitle("Suche")
+            .navigationTitle(L10n.tabSearch)
             .navigationBarTitleDisplayMode(.large)
-            .searchable(
-                text: $query,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Filme & Serien suchen"
-            )
+            // Default placement lets iOS 26 morph the detached search circle into a bottom-anchored Liquid Glass search bar
+            .searchable(text: $query, prompt: L10n.searchPrompt)
             .onSubmit(of: .search) {
                 recordRecentSearch(trimmedQuery)
             }
@@ -89,16 +87,6 @@ struct SearchView: View {
             .task(id: "trending|\(filter.rawValue)|\(settings.cleanTMDBKey)|\(settings.languageCode)") {
                 await loadTrending()
             }
-            .sheet(item: $selectedHit) { hit in
-                NavigationStack {
-                    if let existing = savedMoviesByKey[hit.id] {
-                        MediaDetailView(movie: existing)
-                    } else {
-                        MediaDetailView(draft: hit.toMinimalDraft())
-                    }
-                }
-                .preferredColorScheme(.dark)
-            }
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }
@@ -107,9 +95,9 @@ struct SearchView: View {
 
     // MARK: - Media Type Filter
     private var filterPickerSection: some View {
-        Picker("Medientyp", selection: $filter) {
+        Picker(L10n.mediaType, selection: $filter) {
             ForEach(MediaTypeFilter.allCases) { option in
-                Text(option.rawValue)
+                Text(option.localizedTitle)
                     .tag(option)
             }
         }
@@ -119,7 +107,7 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Subtle Non-Intrusive API Key Banner
+    // MARK: - Non-Intrusive Offline Banner
     private var offlineBanner: some View {
         Button {
             Haptics.light()
@@ -128,14 +116,14 @@ struct SearchView: View {
             HStack(spacing: 10) {
                 Image(systemName: "key.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.imdbGold)
+                    .foregroundStyle(AppTheme.accent)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Offline-Katalog aktiv")
+                    Text(L10n.offlineCatalogTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(1)
-                    Text("TMDB API-Key hinterlegen für die komplette Live-Suche")
+                    Text(L10n.offlineCatalogSubtitle)
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
@@ -164,7 +152,7 @@ struct SearchView: View {
 
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Suchergebnisse")
+                Text(L10n.searchResults)
                     .font(.headline)
                     .foregroundStyle(AppTheme.textPrimary)
 
@@ -185,17 +173,17 @@ struct SearchView: View {
             if let searchErrorMessage, searchResults.isEmpty && !isSearching {
                 emptyStateCard(
                     icon: "exclamationmark.triangle",
-                    title: "Suche fehlgeschlagen",
+                    title: L10n.searchFailed,
                     subtitle: searchErrorMessage
                 )
             } else if searchResults.isEmpty && !isSearching {
                 emptyStateCard(
                     icon: "magnifyingglass",
-                    title: "Keine Treffer gefunden",
-                    subtitle: "Prüfe die Schreibweise oder wechsle den Filter zwischen Filme und Serien."
+                    title: L10n.noMatches,
+                    subtitle: L10n.searchEmptySubtitle
                 )
             } else {
-                posterGrid(hits: searchResults, lookup: lookup)
+                posterGrid(hits: searchResults, lookup: lookup, prefix: "search")
             }
         }
     }
@@ -211,7 +199,7 @@ struct SearchView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Trends der Woche")
+                    Text(L10n.weeklyTrending)
                         .font(.title3.weight(.bold))
                         .foregroundStyle(AppTheme.textPrimary)
 
@@ -227,11 +215,11 @@ struct SearchView: View {
                 if trendingResults.isEmpty && !isLoadingTrending {
                     emptyStateCard(
                         icon: "sparkles.tv",
-                        title: "Keine Trends verfügbar",
-                        subtitle: "Suche oben direkt nach einem Film oder einer Serie."
+                        title: L10n.noTrendingTitle,
+                        subtitle: L10n.noTrendingSubtitle
                     )
                 } else {
-                    posterGrid(hits: trendingResults, lookup: lookup)
+                    posterGrid(hits: trendingResults, lookup: lookup, prefix: "trend")
                 }
             }
         }
@@ -240,7 +228,7 @@ struct SearchView: View {
     private var recentSearchesBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Letzte Suchen")
+                Text(L10n.recentSearches)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textSecondary)
 
@@ -250,7 +238,7 @@ struct SearchView: View {
                     Haptics.light()
                     clearRecentSearches()
                 } label: {
-                    Text("Löschen")
+                    Text(L10n.clear)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
@@ -290,8 +278,8 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - 3-Column Poster Grid
-    private func posterGrid(hits: [TMDBSearchHit], lookup: [String: Movie]) -> some View {
+    // MARK: - 3-Column Poster Grid with Native Zoom Navigation
+    private func posterGrid(hits: [TMDBSearchHit], lookup: [String: Movie], prefix: String) -> some View {
         let activeKeys = LibraryIndexer.shared.activeKeys
 
         return LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -299,25 +287,85 @@ struct SearchView: View {
                 let savedMovie = lookup[hit.id]
                 let isInLibrary = savedMovie != nil
                 let isIndexing = activeKeys.contains(hit.id) || (savedMovie?.isIndexing ?? false)
+                let transitionID = "\(prefix)-\(hit.id)"
 
-                SearchPosterTileView(
-                    hit: hit,
-                    savedMovie: savedMovie,
-                    isInLibrary: isInLibrary,
-                    isIndexing: isIndexing,
-                    onTapTile: {
-                        Haptics.light()
+                ZStack(alignment: .topTrailing) {
+                    NavigationLink {
+                        if let savedMovie {
+                            MediaDetailView(
+                                movie: savedMovie,
+                                zoomSourceID: transitionID,
+                                zoomNamespace: zoomNamespace
+                            )
+                        } else {
+                            MediaDetailView(
+                                draft: hit.toMinimalDraft(),
+                                zoomSourceID: transitionID,
+                                zoomNamespace: zoomNamespace
+                            )
+                        }
+                    } label: {
+                        SearchPosterTileContent(
+                            hit: hit,
+                            savedMovie: savedMovie
+                        )
+                        .matchedTransitionSource(id: transitionID, in: zoomNamespace)
+                    }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture().onEnded {
                         if isShowingSearchResults {
                             recordRecentSearch(trimmedQuery)
                         }
-                        selectedHit = hit
-                    },
-                    onQuickAdd: {
+                    })
+
+                    // Sibling high-contrast dark Liquid Glass + / ✓ overlay button
+                    quickAddOverlayButton(
+                        isInLibrary: isInLibrary,
+                        isIndexing: isIndexing
+                    ) {
                         quickAdd(hit: hit, existing: savedMovie)
                     }
-                )
+                    .padding(6)
+                }
             }
         }
+    }
+
+    private func quickAddOverlayButton(
+        isInLibrary: Bool,
+        isIndexing: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Group {
+                if isIndexing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                        .frame(width: 28, height: 28)
+                        .posterOverlayClearGlassCircle(backingOpacity: 0.64)
+                } else if isInLibrary {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12.5, weight: .black))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accent, in: Circle())
+                        .shadow(color: Color.black.opacity(0.35), radius: 5, y: 2)
+                        .transition(.scale.combined(with: .opacity))
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 28, height: 28)
+                        .posterOverlayClearGlassCircle(backingOpacity: 0.64)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.snappy(duration: 0.2), value: isInLibrary)
+            .animation(.snappy(duration: 0.2), value: isIndexing)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isInLibrary ? L10n.inLibraryA11y : L10n.addToLibraryA11y)
     }
 
     private func emptyStateCard(icon: String, title: String, subtitle: String) -> some View {
@@ -346,13 +394,10 @@ struct SearchView: View {
 
     // MARK: - Actions & Networking
     private func quickAdd(hit: TMDBSearchHit, existing: Movie?) {
-        if let existing {
+        guard existing == nil else {
             Haptics.light()
-            selectedHit = hit
-            _ = existing
             return
         }
-
         Haptics.medium()
         if isShowingSearchResults {
             recordRecentSearch(trimmedQuery)
@@ -394,7 +439,7 @@ struct SearchView: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            searchErrorMessage = "Bitte Internetverbindung oder TMDB API-Key prüfen."
+            searchErrorMessage = L10n.searchFailedSubtitle
             isSearching = false
         }
     }
@@ -439,127 +484,93 @@ struct SearchView: View {
     }
 }
 
-// MARK: - 3-Column Search Poster Tile
-private struct SearchPosterTileView: View {
+// MARK: - 3-Column Search Poster Tile Content
+private struct SearchPosterTileContent: View {
     let hit: TMDBSearchHit
     let savedMovie: Movie?
-    let isInLibrary: Bool
-    let isIndexing: Bool
-    let onTapTile: () -> Void
-    let onQuickAdd: () -> Void
 
-    private var displayScore: Double? {
-        if let imdb = savedMovie?.imdbRating, imdb > 0 {
-            return imdb
+    private var verifiedIMDb: Double? {
+        savedMovie?.verifiedIMDbRating
+    }
+
+    private var honestTMDB: Double? {
+        if let saved = savedMovie?.displayTMDBRating, saved > 0 {
+            return saved
         }
-        return hit.voteAverage > 0 ? hit.voteAverage : nil
+        if hit.voteCount > 0 && hit.voteAverage > 0 {
+            return (hit.voteAverage * 10.0).rounded() / 10.0
+        }
+        return nil
+    }
+
+    private var subtitleText: String {
+        var parts: [String] = []
+        if hit.releaseYear > 0 {
+            parts.append(String(hit.releaseYear))
+        }
+        if let firstGenre = hit.genreNames.first, !firstGenre.isEmpty {
+            parts.append(L10n.compactGenre(firstGenre))
+        }
+        if parts.isEmpty {
+            return "—"
+        }
+        return parts.joined(separator: " • ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ZStack(alignment: .topTrailing) {
-                Button(action: onTapTile) {
-                    Color.clear
-                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                        .overlay {
-                            CachedPosterView(
-                                urlString: hit.posterURL,
-                                fallbackTitle: hit.title,
-                                cornerRadius: 10,
-                                mediaType: hit.mediaType
-                            )
-                        }
-                        .overlay(alignment: .topLeading) {
-                            if hit.mediaType == .tv {
-                                MediaTypeBadge(mediaType: .tv, compact: true)
-                                    .padding(6)
-                            }
-                        }
-                        .overlay(alignment: .bottomLeading) {
-                            if let score = displayScore {
-                                LinearGradient(
-                                    colors: [.clear, Color.black.opacity(0.75)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 36)
-                                .frame(maxWidth: .infinity, alignment: .bottomLeading)
-                                .overlay(alignment: .bottomLeading) {
-                                    IMDbBadge(score: score, isEstimated: savedMovie?.imdbIsEstimated ?? true, compact: true)
-                                        .padding(6)
-                                }
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Color.clear
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay {
+                    CachedPosterView(
+                        urlString: hit.posterURL,
+                        fallbackTitle: hit.title,
+                        cornerRadius: 10,
+                        mediaType: hit.mediaType
+                    )
                 }
-                .buttonStyle(.plain)
-
-                quickAddButton
-                    .padding(6)
-            }
-
-            Button(action: onTapTile) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(hit.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 4) {
-                        if hit.releaseYear > 0 {
-                            Text(String(hit.releaseYear))
-                                .font(.caption2)
-                                .monospacedDigit()
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        if let firstGenre = hit.genreNames.first, !firstGenre.isEmpty {
-                            if hit.releaseYear > 0 {
-                                Text("•")
-                                    .font(.caption2)
-                                    .foregroundStyle(AppTheme.textTertiary)
-                            }
-                            Text(firstGenre)
-                                .font(.caption2)
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .lineLimit(1)
+                .overlay(alignment: .topLeading) {
+                    if hit.mediaType == .tv {
+                        MediaTypeBadge(mediaType: .tv, compact: true)
+                            .padding(6)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if (verifiedIMDb ?? 0) > 0 || (honestTMDB ?? 0) > 0 {
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 36)
+                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                        .overlay(alignment: .bottomLeading) {
+                            MediaScoreBadge(
+                                imdbScore: verifiedIMDb,
+                                tmdbScore: honestTMDB,
+                                compact: true
+                            )
+                            .padding(6)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .topLeading)
-            }
-            .buttonStyle(.plain)
-        }
-    }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-    private var quickAddButton: some View {
-        Button(action: onQuickAdd) {
-            ZStack {
-                Circle()
-                    .fill(Color.black.opacity(0.66))
-                    .frame(width: 28, height: 28)
+            // Fixed 34pt footer with "—" fallback so incomplete rows never shift alignment
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hit.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
 
-                if isIndexing {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white)
-                } else if isInLibrary {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(AppTheme.green)
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.94))
-                        .transition(.scale.combined(with: .opacity))
-                }
+                Text(subtitleText)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
             }
-            .animation(.snappy(duration: 0.22), value: isInLibrary)
-            .animation(.snappy(duration: 0.22), value: isIndexing)
+            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .topLeading)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isInLibrary ? "Bereits in der Bibliothek" : "Zur Bibliothek hinzufügen")
+        .contentShape(Rectangle())
     }
 }

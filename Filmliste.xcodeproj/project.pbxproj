@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		EBE2A053A43E370F3752764A /* FilmlisteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABDD2DB6A94D20DD45D7A5CA /* FilmlisteApp.swift */; };
 		F3C52AAD73059F40780F08ED /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AC4BE151966C32937D5D70F /* RootTabView.swift */; };
+		05F32907D1EF28C2BF1FEF9A /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4479D0AC2D841097CF359D39 /* AppLocalization.swift */; };
 		E1E10B9D86AFEE2F0926CAA2 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB40787E302F95C2DE914C38 /* AppSettings.swift */; };
 		CD0DEDB3CE366CE5FF499547 /* GenreCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B44745B922535A064FFCB006 /* GenreCatalog.swift */; };
 		365B255A2C46D9BE934A0A60 /* LibraryFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89B8A05F0F7C501E1B06125C /* LibraryFilter.swift */; };
@@ -19,11 +20,14 @@
 		70ED6CEC108E7D781FC6D713 /* ConfigurableMagnetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10AF960D567CDCD00432330F /* ConfigurableMagnetService.swift */; };
 		02D4F5422B2E949741187F8E /* ImageCacheService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF646878581930D364C18F8 /* ImageCacheService.swift */; };
 		FDEB59988697D201D17FE7C3 /* LibraryIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6205256DF48AF48AB6F9970C /* LibraryIndexer.swift */; };
+		ABB769609EE0B2B3FBB38CED /* LibraryStatsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8C8FF19CD08D46E4FD80A1 /* LibraryStatsService.swift */; };
 		EBCB071F551B9DF126EC30B1 /* MagnetLinkProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */; };
+		9E601FAD94AF4BF12A10023A /* PosterPaletteService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6216B5284F093A10D1065E42 /* PosterPaletteService.swift */; };
 		2301F745A3001BDA2B48EA10 /* ReleaseNameParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */; };
 		C8C35412EF56EF5683D5A41C /* TMDBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */; };
 		AA18E0951D457275E254A541 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F39EA74DC08560A486239FD /* AppTheme.swift */; };
 		F8F76ED4A2B5B0A2D3851EBE /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF4FD2631C94D1D2E6DA9A2 /* Haptics.swift */; };
+		D9228EAA9A83D3893FC8D16C /* LiquidGlassModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 297FF527944ADE2C0B892F0D /* LiquidGlassModifiers.swift */; };
 		2FC83DF28EB084B4C5F8FE88 /* CachedPosterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36D8B0741336D18CE55C322F /* CachedPosterView.swift */; };
 		6161658157167266C9871EA1 /* MediaBadges.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEFB5B94C16D53041B54D4 /* MediaBadges.swift */; };
 		95986D2159F1E508E1AF8F4A /* RatingControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A513BA6B3C0A52A146A6FB0A /* RatingControlView.swift */; };
@@ -35,6 +39,7 @@
 		1D49316D4A025311F5182A24 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F56F77ECD95E065B48B9507 /* LibraryView.swift */; };
 		CF1E45856C96DE320854E3D9 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E7B179AFA4A5996CB1175C /* ProfileView.swift */; };
 		92D5C588723778BBE5D1BF84 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48168DD71D543F2E3B0068A4 /* SearchView.swift */; };
+		DA2893768C37757A1E89E374 /* MarkdownImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF0BCBACC502A03DF189ABD3 /* MarkdownImportSheet.swift */; };
 		8CB89A82CC28B443FC048386 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26FB17615E1427D7EA3557EA /* SettingsView.swift */; };
 		7EF7BE8AFAB992D3C89942F0 /* WatchedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B57E6ED539FEBAA6FF015C3 /* WatchedView.swift */; };
 		4C3BEA6150EAE672F33B40D3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B6D8B9AABCF1A050417C423E /* Assets.xcassets */; };
@@ -46,6 +51,7 @@
 		B6D8B9AABCF1A050417C423E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
 		ABDD2DB6A94D20DD45D7A5CA /* FilmlisteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilmlisteApp.swift"; sourceTree = "<group>"; };
 		2AC4BE151966C32937D5D70F /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RootTabView.swift"; sourceTree = "<group>"; };
+		4479D0AC2D841097CF359D39 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppLocalization.swift"; sourceTree = "<group>"; };
 		FB40787E302F95C2DE914C38 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettings.swift"; sourceTree = "<group>"; };
 		B44745B922535A064FFCB006 /* GenreCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GenreCatalog.swift"; sourceTree = "<group>"; };
 		89B8A05F0F7C501E1B06125C /* LibraryFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryFilter.swift"; sourceTree = "<group>"; };
@@ -56,11 +62,14 @@
 		10AF960D567CDCD00432330F /* ConfigurableMagnetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConfigurableMagnetService.swift"; sourceTree = "<group>"; };
 		DBF646878581930D364C18F8 /* ImageCacheService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImageCacheService.swift"; sourceTree = "<group>"; };
 		6205256DF48AF48AB6F9970C /* LibraryIndexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryIndexer.swift"; sourceTree = "<group>"; };
+		DB8C8FF19CD08D46E4FD80A1 /* LibraryStatsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryStatsService.swift"; sourceTree = "<group>"; };
 		628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MagnetLinkProvider.swift"; sourceTree = "<group>"; };
+		6216B5284F093A10D1065E42 /* PosterPaletteService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PosterPaletteService.swift"; sourceTree = "<group>"; };
 		8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReleaseNameParser.swift"; sourceTree = "<group>"; };
 		28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TMDBService.swift"; sourceTree = "<group>"; };
 		2F39EA74DC08560A486239FD /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppTheme.swift"; sourceTree = "<group>"; };
 		FAF4FD2631C94D1D2E6DA9A2 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Haptics.swift"; sourceTree = "<group>"; };
+		297FF527944ADE2C0B892F0D /* LiquidGlassModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LiquidGlassModifiers.swift"; sourceTree = "<group>"; };
 		36D8B0741336D18CE55C322F /* CachedPosterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CachedPosterView.swift"; sourceTree = "<group>"; };
 		C0DEFB5B94C16D53041B54D4 /* MediaBadges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MediaBadges.swift"; sourceTree = "<group>"; };
 		A513BA6B3C0A52A146A6FB0A /* RatingControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RatingControlView.swift"; sourceTree = "<group>"; };
@@ -72,6 +81,7 @@
 		6F56F77ECD95E065B48B9507 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView.swift"; sourceTree = "<group>"; };
 		39E7B179AFA4A5996CB1175C /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProfileView.swift"; sourceTree = "<group>"; };
 		48168DD71D543F2E3B0068A4 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SearchView.swift"; sourceTree = "<group>"; };
+		BF0BCBACC502A03DF189ABD3 /* MarkdownImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MarkdownImportSheet.swift"; sourceTree = "<group>"; };
 		26FB17615E1427D7EA3557EA /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		1B57E6ED539FEBAA6FF015C3 /* WatchedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WatchedView.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -130,6 +140,7 @@
 		EA70BAC5F9DD51BC4EE434FD /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				4479D0AC2D841097CF359D39 /* AppLocalization.swift */,
 				FB40787E302F95C2DE914C38 /* AppSettings.swift */,
 				B44745B922535A064FFCB006 /* GenreCatalog.swift */,
 				89B8A05F0F7C501E1B06125C /* LibraryFilter.swift */,
@@ -162,7 +173,9 @@
 				10AF960D567CDCD00432330F /* ConfigurableMagnetService.swift */,
 				DBF646878581930D364C18F8 /* ImageCacheService.swift */,
 				6205256DF48AF48AB6F9970C /* LibraryIndexer.swift */,
+				DB8C8FF19CD08D46E4FD80A1 /* LibraryStatsService.swift */,
 				628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */,
+				6216B5284F093A10D1065E42 /* PosterPaletteService.swift */,
 				8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */,
 				28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */,
 			);
@@ -174,6 +187,7 @@
 			children = (
 				2F39EA74DC08560A486239FD /* AppTheme.swift */,
 				FAF4FD2631C94D1D2E6DA9A2 /* Haptics.swift */,
+				297FF527944ADE2C0B892F0D /* LiquidGlassModifiers.swift */,
 			);
 			path = "Theme";
 			sourceTree = "<group>";
@@ -241,6 +255,7 @@
 		001544BE2758D76FA6115F76 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				BF0BCBACC502A03DF189ABD3 /* MarkdownImportSheet.swift */,
 				26FB17615E1427D7EA3557EA /* SettingsView.swift */,
 			);
 			path = "Settings";
@@ -326,6 +341,7 @@
 			files = (
 				EBE2A053A43E370F3752764A /* FilmlisteApp.swift in Sources */,
 				F3C52AAD73059F40780F08ED /* RootTabView.swift in Sources */,
+				05F32907D1EF28C2BF1FEF9A /* AppLocalization.swift in Sources */,
 				E1E10B9D86AFEE2F0926CAA2 /* AppSettings.swift in Sources */,
 				CD0DEDB3CE366CE5FF499547 /* GenreCatalog.swift in Sources */,
 				365B255A2C46D9BE934A0A60 /* LibraryFilter.swift in Sources */,
@@ -336,11 +352,14 @@
 				70ED6CEC108E7D781FC6D713 /* ConfigurableMagnetService.swift in Sources */,
 				02D4F5422B2E949741187F8E /* ImageCacheService.swift in Sources */,
 				FDEB59988697D201D17FE7C3 /* LibraryIndexer.swift in Sources */,
+				ABB769609EE0B2B3FBB38CED /* LibraryStatsService.swift in Sources */,
 				EBCB071F551B9DF126EC30B1 /* MagnetLinkProvider.swift in Sources */,
+				9E601FAD94AF4BF12A10023A /* PosterPaletteService.swift in Sources */,
 				2301F745A3001BDA2B48EA10 /* ReleaseNameParser.swift in Sources */,
 				C8C35412EF56EF5683D5A41C /* TMDBService.swift in Sources */,
 				AA18E0951D457275E254A541 /* AppTheme.swift in Sources */,
 				F8F76ED4A2B5B0A2D3851EBE /* Haptics.swift in Sources */,
+				D9228EAA9A83D3893FC8D16C /* LiquidGlassModifiers.swift in Sources */,
 				2FC83DF28EB084B4C5F8FE88 /* CachedPosterView.swift in Sources */,
 				6161658157167266C9871EA1 /* MediaBadges.swift in Sources */,
 				95986D2159F1E508E1AF8F4A /* RatingControlView.swift in Sources */,
@@ -352,6 +371,7 @@
 				1D49316D4A025311F5182A24 /* LibraryView.swift in Sources */,
 				CF1E45856C96DE320854E3D9 /* ProfileView.swift in Sources */,
 				92D5C588723778BBE5D1BF84 /* SearchView.swift in Sources */,
+				DA2893768C37757A1E89E374 /* MarkdownImportSheet.swift in Sources */,
 				8CB89A82CC28B443FC048386 /* SettingsView.swift in Sources */,
 				7EF7BE8AFAB992D3C89942F0 /* WatchedView.swift in Sources */,
 			);
@@ -379,7 +399,7 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -402,7 +422,7 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -416,16 +436,16 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Filmliste/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.filmliste.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -440,16 +460,16 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Filmliste/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.filmliste.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

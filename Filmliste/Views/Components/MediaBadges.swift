@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 
-// MARK: - IMDb Gold Rating Pill
+// MARK: - Verified IMDb Gold Rating Pill (ONLY for genuine IMDb/OMDb scores)
 struct IMDbBadge: View {
     let score: Double?
-    var isEstimated: Bool = false
     var compact: Bool = false
 
     var body: some View {
@@ -25,12 +24,63 @@ struct IMDbBadge: View {
             )
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("IMDb \(RatingFormatter.imdb(score))\(isEstimated ? ", Schätzung" : "")")
+            .accessibilityLabel("IMDb \(RatingFormatter.imdb(score))")
         }
     }
 }
 
-// MARK: - Media Type Pill (Serie / Film)
+// MARK: - Honest TMDB Rating Pill (Used when genuine IMDb score is unavailable)
+struct TMDBRatingBadge: View {
+    let score: Double?
+    var compact: Bool = false
+    var showLabel: Bool = true
+
+    var body: some View {
+        if let score, score > 0 {
+            HStack(spacing: compact ? 2.5 : 4) {
+                if showLabel {
+                    Text("TMDB")
+                        .font(.system(size: compact ? 8.5 : 10.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(AppTheme.textSecondary)
+                } else {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: compact ? 8 : 10, weight: .bold))
+                        .foregroundStyle(AppTheme.warmGold)
+                }
+                Text(RatingFormatter.imdb(score))
+                    .font(.system(size: compact ? 10 : 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .padding(.horizontal, compact ? 5.5 : 7.5)
+            .padding(.vertical, compact ? 2.5 : 3.5)
+            .background(
+                (compact ? Color.black.opacity(0.76) : AppTheme.surfaceElevated),
+                in: RoundedRectangle(cornerRadius: compact ? 5 : 6, style: .continuous)
+            )
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("TMDB \(RatingFormatter.imdb(score))")
+        }
+    }
+}
+
+// MARK: - Smart Honest Score Badge (IMDb if verified, else neutral TMDB)
+struct MediaScoreBadge: View {
+    let imdbScore: Double?
+    let tmdbScore: Double?
+    var compact: Bool = false
+
+    var body: some View {
+        if let imdb = imdbScore, imdb > 0 {
+            IMDbBadge(score: imdb, compact: compact)
+        } else if let tmdb = tmdbScore, tmdb > 0 {
+            TMDBRatingBadge(score: tmdb, compact: compact, showLabel: !compact)
+        }
+    }
+}
+
+// MARK: - Media Type Pill (Serie / Film | Series / Movie)
 struct MediaTypeBadge: View {
     let mediaType: MediaType
     var compact: Bool = false
@@ -39,10 +89,10 @@ struct MediaTypeBadge: View {
         HStack(spacing: compact ? 3 : 4) {
             Image(systemName: mediaType.symbol)
                 .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
-            Text(mediaType.label)
+            Text(mediaType.localizedLabel)
                 .font(.system(size: compact ? 9.5 : 11, weight: .semibold))
         }
-        .foregroundStyle(AppTheme.textPrimary.opacity(0.92))
+        .foregroundStyle(AppTheme.textPrimary.opacity(0.94))
         .padding(.horizontal, compact ? 6 : 8)
         .padding(.vertical, compact ? 2.5 : 3.5)
         .background(
@@ -50,7 +100,7 @@ struct MediaTypeBadge: View {
             in: Capsule(style: .continuous)
         )
         .background(
-            AppTheme.surfaceTertiary.opacity(compact ? 0.72 : 1.0),
+            AppTheme.surfaceTertiary.opacity(compact ? 0.70 : 1.0),
             in: Capsule(style: .continuous)
         )
         .lineLimit(1)
@@ -58,41 +108,42 @@ struct MediaTypeBadge: View {
     }
 }
 
-// MARK: - Personal 1-10 Rating Pill
+// MARK: - Personal 0.5-10 Rating Pill (Cinema Yellow Star)
 struct PersonalRatingBadge: View {
     let rating: Double
     var compact: Bool = false
+    var onDarkBackdrop: Bool = false
 
     var body: some View {
         HStack(spacing: compact ? 2.5 : 3.5) {
             Image(systemName: "star.fill")
                 .font(.system(size: compact ? 8.5 : 10, weight: .bold))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.warmGold)
             Text(RatingFormatter.outOfTen(rating))
                 .font(.system(size: compact ? 10 : 11.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(AppTheme.textPrimary)
+                .foregroundStyle(onDarkBackdrop ? AppTheme.textPrimary : AppTheme.warmGold)
         }
-        .padding(.horizontal, compact ? 6 : 8)
+        .padding(.horizontal, compact ? 5.5 : 7.5)
         .padding(.vertical, compact ? 2.5 : 3.5)
         .background(
-            (compact ? Color.black.opacity(0.75) : AppTheme.surfaceElevated),
+            onDarkBackdrop ? Color.black.opacity(0.76) : AppTheme.warmGold.opacity(0.14),
             in: RoundedRectangle(cornerRadius: compact ? 5 : 6, style: .continuous)
         )
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel("Eigene Bewertung \(RatingFormatter.outOfTen(rating))")
+        .accessibilityLabel("\(L10n.myRating) \(RatingFormatter.outOfTen(rating))")
     }
 }
 
-// MARK: - CH Streaming Provider Icons Row
+// MARK: - Standardized CH Streaming Provider Icons Row
 struct ProviderIconsRow: View {
     let providers: [StreamingProvider]
     var maxVisible: Int = 3
-    var iconSize: CGFloat = 20
+    var iconSize: CGFloat = 18
+    var cornerRadius: CGFloat = 4.5
 
     private var uniqueProviders: [StreamingProvider] {
-        // Prioritize streaming (flatrate/free/ads) first, then unique fallback providers if none stream
         let streamingOnly = providers.filter { $0.isStreaming }
         let source = streamingOnly.isEmpty ? providers : streamingOnly
         var seen = Set<String>()
@@ -114,19 +165,19 @@ struct ProviderIconsRow: View {
 
             HStack(spacing: 4) {
                 ForEach(visible) { provider in
-                    ProviderIconBadge(provider: provider, size: iconSize)
+                    ProviderIconBadge(provider: provider, size: iconSize, cornerRadius: cornerRadius)
                 }
 
                 if overflow > 0 {
                     Text("+\(overflow)")
-                        .font(.system(size: max(9, iconSize * 0.48), weight: .bold, design: .rounded))
+                        .font(.system(size: max(9, iconSize * 0.50), weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textSecondary)
-                        .padding(.horizontal, 5)
-                        .frame(height: iconSize)
+                        .padding(.horizontal, 4.5)
+                        .frame(minWidth: iconSize, height: iconSize)
                         .background(
                             AppTheme.surfaceElevated,
-                            in: Capsule(style: .continuous)
+                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -138,42 +189,54 @@ struct ProviderIconsRow: View {
 
 struct ProviderIconBadge: View {
     let provider: StreamingProvider
-    var size: CGFloat = 20
+    var size: CGFloat = 18
+    var cornerRadius: CGFloat = 4.5
 
     @State private var logoImage: UIImage?
 
-    private var cleanLogoURL: String {
-        (provider.logoURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    private var resolvedLogoURL: String {
+        let stored = (provider.logoURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stored.isEmpty { return stored }
+        return AppTheme.defaultProviderLogoURL(for: provider.name) ?? ""
     }
 
     private var resolvedLogo: UIImage? {
         if let logoImage { return logoImage }
-        guard !cleanLogoURL.isEmpty else { return nil }
-        return ImageCacheService.shared.cachedMemoryImage(for: cleanLogoURL)
+        guard !resolvedLogoURL.isEmpty else { return nil }
+        return ImageCacheService.shared.cachedMemoryImage(for: resolvedLogoURL)
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            // Standardized #141414 square app-icon container so dark icons (Netflix, Apple TV+) never float naked
+            AppTheme.providerContainer
+
             if let uiImage = resolvedLogo {
                 Image(uiImage: uiImage)
                     .resizable()
+                    .interpolation(.high)
+                    .antialiased(true)
                     .scaledToFill()
             } else {
                 ZStack {
-                    AppTheme.providerColor(for: provider.name)
+                    AppTheme.providerFallbackBackground(for: provider.name)
                     Text(AppTheme.providerMonogram(for: provider.name))
-                        .font(.system(size: max(8, size * 0.44), weight: .heavy, design: .rounded))
-                        .foregroundStyle(Color.white)
+                        .font(.system(size: max(8, size * 0.50), weight: .black, design: .rounded))
+                        .foregroundStyle(AppTheme.providerFallbackForeground(for: provider.name))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: max(4, size * 0.24), style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+        )
         .accessibilityLabel(provider.name)
-        .task(id: cleanLogoURL) {
-            let target = cleanLogoURL
+        .task(id: resolvedLogoURL) {
+            let target = resolvedLogoURL
             guard !target.isEmpty else { return }
             if let cached = ImageCacheService.shared.cachedMemoryImage(for: target) {
                 logoImage = cached
@@ -194,7 +257,7 @@ struct SpecPill: View {
     var body: some View {
         Text(label)
             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(isHighlight ? Color.black : AppTheme.textPrimary.opacity(0.9))
+            .foregroundStyle(isHighlight ? Color.black : AppTheme.textPrimary.opacity(0.92))
             .padding(.horizontal, 6.5)
             .padding(.vertical, 3)
             .background(

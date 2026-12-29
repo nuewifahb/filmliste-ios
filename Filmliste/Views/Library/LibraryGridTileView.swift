@@ -13,7 +13,7 @@ struct LibraryGridTileView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Strict 2:3 Poster Container — identical dimensions across every row
+            // Strict 2:3 Poster Container — pixel-identical dimensions across every row
             Color.clear
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .overlay {
@@ -34,40 +34,34 @@ struct LibraryGridTileView: View {
                             ProgressView()
                                 .controlSize(.mini)
                                 .tint(.white)
-                                .padding(6)
-                                .background(
-                                    Color.black.opacity(0.65),
-                                    in: Circle()
-                                )
+                                .frame(width: 24, height: 24)
+                                .posterOverlayClearGlassCircle(backingOpacity: 0.62)
                         } else if item.isFavorite {
                             Image(systemName: "heart.fill")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(AppTheme.favorite)
-                                .padding(6)
-                                .background(
-                                    Color.black.opacity(0.62),
-                                    in: Circle()
-                                )
+                                .frame(width: 24, height: 24)
+                                .posterOverlayClearGlassCircle(backingOpacity: 0.62)
                         }
                     }
                     .padding(8)
                 }
                 .overlay(alignment: .bottom) {
-                    if (item.imdbRating ?? 0) > 0 || item.userRating != nil {
+                    let hasScore = (item.verifiedIMDbRating ?? 0) > 0 || (item.displayTMDBRating ?? 0) > 0
+                    if hasScore {
                         VStack(spacing: 0) {
                             Spacer(minLength: 0)
                             HStack(alignment: .bottom, spacing: 6) {
-                                if let imdb = item.imdbRating, imdb > 0 {
-                                    IMDbBadge(score: imdb, isEstimated: item.imdbIsEstimated, compact: true)
-                                }
+                                MediaScoreBadge(
+                                    imdbScore: item.verifiedIMDbRating,
+                                    tmdbScore: item.displayTMDBRating,
+                                    compact: true
+                                )
                                 Spacer(minLength: 4)
-                                if let myRating = item.userRating {
-                                    PersonalRatingBadge(rating: myRating, compact: true)
-                                }
                             }
                             .padding(.horizontal, 8)
                             .padding(.bottom, 8)
-                            .padding(.top, 22)
+                            .padding(.top, 24)
                             .background(
                                 LinearGradient(
                                     colors: [
@@ -84,36 +78,41 @@ struct LibraryGridTileView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.posterRadius, style: .continuous))
 
-            // Fixed-height 46pt footer so every card in every row aligns to the pixel
+            // Fixed-height 48pt footer so every card in every row aligns strictly
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
 
-                HStack(spacing: 6) {
-                    Text(item.yearText.isEmpty ? item.mediaType.label : item.yearText)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
+                HStack(spacing: 5) {
+                    if let rating = item.userRating {
+                        PersonalRatingBadge(rating: rating, compact: true)
+                    } else {
+                        Text(item.yearText.isEmpty ? item.mediaType.localizedLabel : item.yearText)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
 
-                    if item.isWatched {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AppTheme.accent)
+                        if item.isWatched {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
 
                     Spacer(minLength: 4)
 
                     ProviderIconsRow(
                         providers: item.streamingProviders,
-                        maxVisible: 3,
-                        iconSize: 18
+                        maxVisible: item.userRating != nil ? 2 : 3,
+                        iconSize: 18,
+                        cornerRadius: 4.5
                     )
                 }
             }
-            .frame(height: 46, alignment: .top)
+            .frame(height: 48, alignment: .top)
         }
         .contentShape(Rectangle())
     }

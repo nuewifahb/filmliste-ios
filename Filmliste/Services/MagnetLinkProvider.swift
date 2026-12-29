@@ -31,11 +31,20 @@ struct MagnetSearchQuery: Hashable, Sendable {
 
 // MARK: - Magnet Sort Option
 enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
-    case bestQuality = "Beste Qualität"
-    case mostSeeders = "Meiste Seeder"
-    case smallestSize = "Kleinste Grösse"
+    case bestQuality
+    case mostSeeders
+    case smallestSize
 
     var id: String { rawValue }
+
+    @MainActor
+    var localizedTitle: String {
+        switch self {
+        case .bestQuality: return L10n.magnetSortBest
+        case .mostSeeders: return L10n.magnetSortSeeders
+        case .smallestSize: return L10n.magnetSortSize
+        }
+    }
 
     var symbol: String {
         switch self {
@@ -45,12 +54,27 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Quality score that heavily penalizes dead (0 seeder) releases so live torrents always rank first.
+    static func effectiveQualityScore(for item: MagnetLinkItem) -> Int {
+        var score = ReleaseNameParser.parse(item.title).qualityScore
+        if let seeders = item.seeders {
+            if seeders == 0 {
+                score -= 10_000
+            } else if seeders < 3 {
+                score -= 100
+            } else {
+                score += min(55, Int(log2(Double(seeders + 1)) * 7.0))
+            }
+        }
+        return score
+    }
+
     func sort(_ items: [MagnetLinkItem]) -> [MagnetLinkItem] {
         switch self {
         case .bestQuality:
             return items.sorted { lhs, rhs in
-                let lScore = ReleaseNameParser.parse(lhs.title).qualityScore
-                let rScore = ReleaseNameParser.parse(rhs.title).qualityScore
+                let lScore = Self.effectiveQualityScore(for: lhs)
+                let rScore = Self.effectiveQualityScore(for: rhs)
                 if lScore != rScore { return lScore > rScore }
                 let lSeed = lhs.seeders ?? -1
                 let rSeed = rhs.seeders ?? -1
@@ -68,6 +92,9 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
             }
         case .smallestSize:
             return items.sorted { lhs, rhs in
+                let lZero = (lhs.seeders == 0)
+                let rZero = (rhs.seeders == 0)
+                if lZero != rZero { return !lZero }
                 let lBytes = lhs.resolvedSizeBytes
                 let rBytes = rhs.resolvedSizeBytes
                 if lBytes == 0 && rBytes > 0 { return false }

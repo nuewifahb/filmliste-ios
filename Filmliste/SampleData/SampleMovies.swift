@@ -18,6 +18,7 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
     var creators: [String]
     var imdbRating: Double?
     var imdbIsEstimated: Bool
+    var tmdbRating: Double?
     var tmdbRatingPercent: Int?
     var genres: [String]
     var cast: [String]
@@ -45,6 +46,7 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
         creators: [String] = [],
         imdbRating: Double? = nil,
         imdbIsEstimated: Bool = false,
+        tmdbRating: Double? = nil,
         tmdbRatingPercent: Int? = nil,
         genres: [String] = [],
         cast: [String] = [],
@@ -71,6 +73,7 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
         self.creators = creators
         self.imdbRating = imdbRating
         self.imdbIsEstimated = imdbIsEstimated
+        self.tmdbRating = tmdbRating ?? tmdbRatingPercent.map { Double($0) / 10.0 }
         self.tmdbRatingPercent = tmdbRatingPercent
         self.genres = genres
         self.cast = cast
@@ -95,6 +98,13 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
         userComment: String = "",
         isFavorite: Bool = false
     ) -> Movie {
+        let resolvedProviders = streamingProviders.map { p in
+            var copy = p
+            if copy.logoURL == nil || copy.logoURL?.isEmpty == true {
+                copy.logoURL = AppTheme.defaultProviderLogoURL(for: copy.name)
+            }
+            return copy
+        }
         let movie = Movie(
             mediaType: mediaType,
             tmdbID: id > 0 ? id : nil,
@@ -107,16 +117,17 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
             posterURL: posterURL,
             backdropURL: backdropURL,
             director: director,
-            imdbRating: imdbRating,
-            imdbIsEstimated: imdbIsEstimated,
+            imdbRating: imdbIsEstimated ? nil : imdbRating,
+            imdbIsEstimated: false,
+            tmdbRating: tmdbRating ?? (imdbIsEstimated ? imdbRating : nil),
             tmdbRatingPercent: tmdbRatingPercent,
             genres: genres,
             cast: cast,
-            streamingProviders: streamingProviders,
+            streamingProviders: resolvedProviders,
             magnetLinks: magnetLinks,
             isWatchlist: isWatchlist,
             isWatched: isWatched,
-            watchedDate: isWatched ? (watchedDate ?? .now) : watchedDate,
+            watchedDate: watchedDate,
             userRating: userRating,
             userComment: userComment,
             isFavorite: isFavorite
@@ -170,9 +181,12 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
         if !creators.isEmpty {
             movie.creators = creators
         }
-        if let imdbRating {
+        if !imdbIsEstimated, let imdbRating, imdbRating > 0 {
             movie.imdbRating = imdbRating
-            movie.imdbIsEstimated = imdbIsEstimated
+            movie.imdbIsEstimated = false
+        }
+        if let tmdbRating, tmdbRating > 0 {
+            movie.tmdbRating = tmdbRating
         }
         if let tmdbRatingPercent {
             movie.tmdbRatingPercent = tmdbRatingPercent
@@ -201,7 +215,13 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
             movie.trailerKey = trailerKey
         }
         if !streamingProviders.isEmpty {
-            movie.streamingProviders = streamingProviders
+            movie.streamingProviders = streamingProviders.map { p in
+                var copy = p
+                if copy.logoURL == nil || copy.logoURL?.isEmpty == true {
+                    copy.logoURL = AppTheme.defaultProviderLogoURL(for: copy.name)
+                }
+                return copy
+            }
         }
 
         // Merge magnet links while preserving user-added manual magnet links
@@ -216,15 +236,13 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
                 }
             }
             movie.magnetLinks = merged
-        } else if !existingManual.isEmpty && movie.magnetLinks.count != existingManual.count {
-            // Keep existing magnets untouched when incoming draft carries none
         }
     }
 }
 
 // MARK: - Sample Movies, Offline Catalog & Migrations
 enum SampleMovies {
-    // MARK: - Legacy Migration (v1 5-star -> v2 10-point scale + fast filter keys)
+    // MARK: - Legacy Migration (v1 5-star -> v2 10-point, v2 estimated IMDb -> honest tmdbRating, fast filter keys)
     @MainActor
     static func migrateLegacyRatingsIfNeeded(context: ModelContext) {
         let descriptor = FetchDescriptor<Movie>()
@@ -237,6 +255,30 @@ enum SampleMovies {
                     movie.userRating = RatingFormatter.snap(legacyRating * 2.0)
                 }
                 movie.ratingScaleVersion = 2
+                didMutate = true
+            }
+
+            // Fix legacy estimated IMDb scores so they display honestly as TMDB ratings instead
+            if movie.imdbIsEstimated {
+                if movie.tmdbRating == nil, let est = movie.imdbRating, est > 0 {
+                    movie.tmdbRating = est
+                }
+                movie.imdbRating = nil
+                movie.imdbIsEstimated = false
+                didMutate = true
+            }
+
+            // Backfill missing provider logo URLs with official TMDB w154 logos
+            let currentProviders = movie.streamingProviders
+            if currentProviders.contains(where: { $0.logoURL == nil || $0.logoURL?.isEmpty == true }) {
+                let enriched = currentProviders.map { p -> StreamingProvider in
+                    var copy = p
+                    if copy.logoURL == nil || copy.logoURL?.isEmpty == true {
+                        copy.logoURL = AppTheme.defaultProviderLogoURL(for: copy.name)
+                    }
+                    return copy
+                }
+                movie.streamingProviders = enriched
                 didMutate = true
             }
 

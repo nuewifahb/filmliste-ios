@@ -10,27 +10,42 @@ struct MediaDetailView: View {
 
     private let explicitMovie: Movie?
     private let initialDraft: IndexedMediaDraft?
+    private let zoomSourceID: String?
+    private let zoomNamespace: Namespace.ID?
 
     @State private var draftState: IndexedMediaDraft?
+    @State private var ambientColor: Color?
     @State private var isLoadingDraftDetails = false
     @State private var isRefreshingMagnets = false
     @State private var isRefreshingMetadata = false
     @State private var isShowingDeleteConfirmation = false
     @State private var overviewExpanded = false
+    @State private var trackingFeedbackTick = 0
 
-    init(movie: Movie) {
+    init(
+        movie: Movie,
+        zoomSourceID: String? = nil,
+        zoomNamespace: Namespace.ID? = nil
+    ) {
         self.explicitMovie = movie
         self.initialDraft = nil
+        self.zoomSourceID = zoomSourceID
+        self.zoomNamespace = zoomNamespace
         self._draftState = State(initialValue: nil)
     }
 
-    init(draft: IndexedMediaDraft) {
+    init(
+        draft: IndexedMediaDraft,
+        zoomSourceID: String? = nil,
+        zoomNamespace: Namespace.ID? = nil
+    ) {
         self.explicitMovie = nil
         self.initialDraft = draft
+        self.zoomSourceID = zoomSourceID
+        self.zoomNamespace = zoomNamespace
         self._draftState = State(initialValue: draft)
     }
 
-    /// Resolves either the explicitly passed `Movie` or a matching saved `Movie` in SwiftData (`tmdbID + mediaType`).
     private var resolvedMovie: Movie? {
         if let explicitMovie {
             return explicitMovie
@@ -52,9 +67,7 @@ struct MediaDetailView: View {
         resolvedMovie?.mediaType ?? activeDraft?.mediaType ?? .movie
     }
 
-    private var isSeries: Bool {
-        mediaType == .tv
-    }
+    private var isSeries: Bool { mediaType == .tv }
 
     private var titleText: String {
         resolvedMovie?.title ?? activeDraft?.title ?? ""
@@ -88,7 +101,9 @@ struct MediaDetailView: View {
         if let end = draft.endYear, end > 0 {
             return end == draft.releaseYear ? "\(draft.releaseYear)" : "\(draft.releaseYear)–\(end)"
         }
-        return draft.seriesStatus == "Laufend" ? "\(draft.releaseYear)–" : "\(draft.releaseYear)"
+        return (draft.seriesStatus == "Laufend" || draft.seriesStatus == "Returning Series")
+            ? "\(draft.releaseYear)–"
+            : "\(draft.releaseYear)"
     }
 
     private var runtimeText: String {
@@ -96,30 +111,60 @@ struct MediaDetailView: View {
             return movie.formattedRuntime
         }
         guard let mins = activeDraft?.runtimeMinutes, mins > 0 else { return "" }
-        return isSeries ? "Ø \(mins) Min." : Movie.formatMinutes(mins)
+        return isSeries ? L10n.episodeRuntime(minutes: mins) : L10n.runtime(minutes: mins)
     }
 
-    private var imdbRating: Double? {
-        resolvedMovie?.imdbRating ?? activeDraft?.imdbRating
+    /// Strictly genuine verified IMDb score only (never a disguised TMDB score).
+    private var verifiedIMDbScore: Double? {
+        if let movie = resolvedMovie {
+            return movie.verifiedIMDbRating
+        }
+        if let draft = activeDraft, !draft.imdbIsEstimated, let score = draft.imdbRating, score > 0 {
+            return score
+        }
+        return nil
     }
 
-    private var imdbIsEstimated: Bool {
-        resolvedMovie?.imdbIsEstimated ?? activeDraft?.imdbIsEstimated ?? false
+    private var honestTMDBScore: Double? {
+        if let movie = resolvedMovie {
+            return movie.displayTMDBRating
+        }
+        if let tmdb = activeDraft?.tmdbRating, tmdb > 0 {
+            return (tmdb * 10.0).rounded() / 10.0
+        }
+        if let pct = activeDraft?.tmdbRatingPercent, pct > 0 {
+            return Double(pct) / 10.0
+        }
+        return nil
     }
 
     private var tmdbPercent: Int? {
-        resolvedMovie?.tmdbRatingPercent ?? activeDraft?.tmdbRatingPercent
+        if let pct = resolvedMovie?.tmdbRatingPercent ?? activeDraft?.tmdbRatingPercent, pct > 0 {
+            return pct
+        }
+        return honestTMDBScore.map { Int(($0 * 10.0).rounded()) }
     }
 
     private var genres: [String] {
         if let movie = resolvedMovie {
             return movie.genres
         }
-        return GenreCatalog.normalize(activeDraft?.genres ?? [])
+        return GenreCatalog.disambiguateCompositeGenres(
+            activeDraft?.genres ?? [],
+            title: titleText,
+            originalTitle: originalTitleText,
+            overview: overviewText
+        )
     }
 
     private var overviewText: String {
-        resolvedMovie?.overview ?? activeDraft?.overview ?? ""
+        let raw = (resolvedMovie?.overview ?? activeDraft?.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? L10n.noDescription : raw
+    }
+
+    private var hasRealOverview: Bool {
+        let raw = (resolvedMovie?.overview ?? activeDraft?.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !raw.isEmpty
     }
 
     private var directorText: String {
@@ -145,10 +190,10 @@ struct MediaDetailView: View {
         guard let draft = activeDraft else { return "" }
         var parts: [String] = []
         if draft.numberOfSeasons > 0 {
-            parts.append(draft.numberOfSeasons == 1 ? "1 Staffel" : "\(draft.numberOfSeasons) Staffeln")
+            parts.append(L10n.seasons(draft.numberOfSeasons))
         }
         if draft.numberOfEpisodes > 0 {
-            parts.append(draft.numberOfEpisodes == 1 ? "1 Episode" : "\(draft.numberOfEpisodes) Episoden")
+            parts.append(L10n.episodes(draft.numberOfEpisodes))
         }
         return parts.joined(separator: " • ")
     }
@@ -180,123 +225,150 @@ struct MediaDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                heroHeader
+                fullBleedHeroHeader
 
                 VStack(alignment: .leading, spacing: 20) {
-                    // Quick Actions / Add to Library
                     if let movie = resolvedMovie {
                         savedTrackingSection(movie: movie)
                     } else {
                         unsavedDraftCTASection
                     }
 
-                    // TV Series Info & Interactive Season Progress Tracker
                     if isSeries {
                         seriesDetailsSection
                     }
 
-                    // Genres & Overview
-                    if !genres.isEmpty || !overviewText.isEmpty || !directorText.isEmpty || !creatorsList.isEmpty || !castList.isEmpty {
+                    if !genres.isEmpty || hasRealOverview || !directorText.isEmpty || !creatorsList.isEmpty || !castList.isEmpty {
                         synopsisAndCreditsCard
                     }
 
-                    // Personal Rating (1.0 - 10.0 in 0.5 steps) & Note (when saved)
                     if let movie = resolvedMovie {
                         personalReviewSection(movie: movie)
                     }
 
-                    // Swiss Streaming Availability
                     streamingSection
 
-                    // Magnet Links Section
                     magnetLinksSection
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 32)
+                .padding(.bottom, 36)
             }
         }
+        .ignoresSafeArea(edges: .top)
         .background(AppTheme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 12) {
-                    if isIndexingNow {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    }
+            if isIndexingNow {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                }
+            }
 
-                    if let movie = resolvedMovie {
-                        Menu {
-                            Button {
-                                refreshSavedMovie(movie)
-                            } label: {
-                                Label("Metadaten & Streams aktualisieren", systemImage: "arrow.clockwise")
-                            }
-
-                            if let key = trailerKey, !key.isEmpty,
-                               let youtubeURL = URL(string: "https://www.youtube.com/watch?v=\(key)") {
-                                Button {
-                                    openURL(youtubeURL)
-                                } label: {
-                                    Label("Trailer auf YouTube öffnen", systemImage: "play.rectangle")
-                                }
-                            }
-
-                            if let imdbID = movie.imdbID, !imdbID.isEmpty,
-                               let imdbURL = URL(string: "https://www.imdb.com/title/\(imdbID)/") {
-                                Button {
-                                    openURL(imdbURL)
-                                } label: {
-                                    Label("Auf IMDb öffnen", systemImage: "safari")
-                                }
-                            }
-
-                            Divider()
-
-                            Button(role: .destructive) {
-                                isShowingDeleteConfirmation = true
-                            } label: {
-                                Label("Aus Bibliothek löschen", systemImage: "trash")
-                            }
+            if let movie = resolvedMovie {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            refreshSavedMovie(movie)
                         } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(AppTheme.textPrimary)
+                            Label(L10n.refreshAllDetails, systemImage: "arrow.clockwise")
                         }
+
+                        if let key = trailerKey, !key.isEmpty,
+                           let youtubeURL = URL(string: "https://www.youtube.com/watch?v=\(key)") {
+                            Button {
+                                openURL(youtubeURL)
+                            } label: {
+                                Label(L10n.openTrailer, systemImage: "play.rectangle")
+                            }
+                        }
+
+                        if let imdbID = movie.imdbID, !imdbID.isEmpty,
+                           let imdbURL = URL(string: "https://www.imdb.com/title/\(imdbID)/") {
+                            Button {
+                                openURL(imdbURL)
+                            } label: {
+                                Label(L10n.openOnIMDb, systemImage: "safari")
+                            }
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            isShowingDeleteConfirmation = true
+                        } label: {
+                            Label(L10n.deleteFromLibrary, systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(AppTheme.textPrimary)
                     }
                 }
             }
         }
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: trackingFeedbackTick)
+        .applyZoomTransition(sourceID: zoomSourceID, in: zoomNamespace)
         .confirmationDialog(
-            "Eintrag löschen?",
+            L10n.deleteEntryTitle,
             isPresented: $isShowingDeleteConfirmation,
             titleVisibility: .visible
         ) {
             if let movie = resolvedMovie {
-                Button("«\(movie.title)» löschen", role: .destructive) {
+                Button(L10n.deleteEntryAction(movie.title), role: .destructive) {
                     Haptics.medium()
                     modelContext.delete(movie)
                     try? modelContext.save()
                     dismiss()
                 }
             }
-            Button("Abbrechen", role: .cancel) {}
+            Button(L10n.cancel, role: .cancel) {}
         } message: {
-            Text("Dieser Eintrag wird dauerhaft aus deiner Bibliothek entfernt.")
+            Text(L10n.deleteEntryMessage)
+        }
+        .task(id: posterURL) {
+            let source = posterURL.isEmpty ? backdropURL : posterURL
+            guard !source.isEmpty else { return }
+            if let cached = PosterPaletteService.shared.cachedColor(for: source) {
+                ambientColor = cached
+                return
+            }
+            if let extracted = await PosterPaletteService.shared.ambientColor(for: source), !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.55)) {
+                    ambientColor = extracted
+                }
+            }
         }
         .task(id: initialDraft?.libraryKey ?? resolvedMovie?.id.uuidString ?? "detail") {
             await loadFullDetailsIfNeeded()
         }
     }
 
-    // MARK: - Hero Artwork & Core Metadata
-    private var heroHeader: some View {
-        ZStack(alignment: .bottomLeading) {
-            // Backdrop Artwork
-            Color.clear
-                .frame(height: 250)
-                .overlay {
+    // MARK: - Full-Bleed Stretchy Hero with Poster-Adaptive Ambient Atmosphere
+    private var fullBleedHeroHeader: some View {
+        let baseHeight: CGFloat = 340
+        let washColor = ambientColor ?? AppTheme.surfaceElevated
+
+        return ZStack(alignment: .bottomLeading) {
+            GeometryReader { geo in
+                let minY = geo.frame(in: .global).minY
+                let stretch = max(0, minY)
+                let height = baseHeight + stretch
+
+                ZStack {
+                    // Ambient poster-extracted color wash seamlessly fading to pure #000000
+                    LinearGradient(
+                        colors: [
+                            washColor.opacity(0.88),
+                            washColor.opacity(0.45),
+                            AppTheme.background
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+
                     if !backdropURL.isEmpty {
                         CachedPosterView(
                             urlString: backdropURL,
@@ -305,38 +377,52 @@ struct MediaDetailView: View {
                             mediaType: mediaType,
                             showFallbackTitle: false
                         )
-                        .opacity(0.65)
-                    } else {
+                        .opacity(0.72)
+                    }
+
+                    // Soft top scrim for transparent Liquid Glass back button legibility
+                    VStack(spacing: 0) {
                         LinearGradient(
-                            colors: [AppTheme.surfaceElevated, AppTheme.background],
+                            colors: [
+                                Color.black.opacity(0.55),
+                                Color.black.opacity(0.22),
+                                Color.clear
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
+                        .frame(height: 112)
+                        Spacer(minLength: 0)
                     }
-                }
-                .clipped()
-                .overlay {
+
+                    // Seamless multi-stop bottom fade into OLED #000000 with subtle ambient tint
                     LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.18),
-                            Color.black.opacity(0.62),
-                            AppTheme.background
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: washColor.opacity(0.22), location: 0.42),
+                            .init(color: Color.black.opacity(0.72), location: 0.76),
+                            .init(color: AppTheme.background, location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 }
+                .frame(width: geo.size.width, height: height)
+                .clipped()
+                .offset(y: -stretch)
+            }
+            .frame(height: baseHeight)
 
             // Poster + Title Block
             HStack(alignment: .bottom, spacing: 14) {
                 CachedPosterView(
                     urlString: posterURL,
                     fallbackTitle: titleText,
-                    cornerRadius: 10,
+                    cornerRadius: 11,
                     mediaType: mediaType
                 )
-                .frame(width: 104, height: 156)
-                .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
+                .frame(width: 106, height: 159)
+                .shadow(color: .black.opacity(0.60), radius: 16, y: 6)
 
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 6) {
@@ -360,7 +446,6 @@ struct MediaDetailView: View {
                             .lineLimit(1)
                     }
 
-                    // Year & Runtime
                     HStack(spacing: 6) {
                         if !yearText.isEmpty {
                             Text(yearText)
@@ -377,26 +462,29 @@ struct MediaDetailView: View {
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
 
-                    // IMDb Badge + Secondary TMDB % + Trailer Chip
-                    HStack(spacing: 8) {
-                        if let imdb = imdbRating, imdb > 0 {
-                            IMDbBadge(score: imdb, isEstimated: imdbIsEstimated, compact: false)
-                        }
+                    // Honest Ratings Row + Trailer Pill
+                    HStack(spacing: 7) {
+                        if let imdb = verifiedIMDbScore {
+                            IMDbBadge(score: imdb, compact: false)
 
-                        if let tmdb = tmdbPercent, tmdb > 0 {
-                            Text("TMDB \(tmdb)%")
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3.5)
-                                .background(
-                                    AppTheme.surfaceElevated,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                            if let tmdbPct = tmdbPercent, tmdbPct > 0 {
+                                Text("TMDB \(tmdbPct)%")
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        AppTheme.surfaceElevated,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        } else if let tmdb = honestTMDBScore {
+                            TMDBRatingBadge(score: tmdb, compact: false, showLabel: true)
                         }
 
                         if let key = trailerKey, !key.isEmpty,
@@ -405,21 +493,18 @@ struct MediaDetailView: View {
                                 Haptics.light()
                                 openURL(url)
                             } label: {
-                                HStack(spacing: 3) {
+                                HStack(spacing: 4) {
                                     Image(systemName: "play.fill")
                                         .font(.system(size: 9, weight: .bold))
                                     Text("Trailer")
                                         .font(.caption.weight(.semibold))
                                 }
                                 .foregroundStyle(AppTheme.textPrimary)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(
-                                    AppTheme.surfaceElevated,
-                                    in: Capsule(style: .continuous)
-                                )
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
+                                .floatingGlassCapsule(isSelected: false, interactive: true)
                             }
                             .buttonStyle(.plain)
                         }
@@ -428,15 +513,16 @@ struct MediaDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 4)
+            .padding(.bottom, 6)
         }
     }
 
     private func seriesStatusPill(_ status: String) -> some View {
+        let localized = L10n.seriesStatus(status)
         let color: Color = {
             switch status {
-            case "Laufend": return AppTheme.green
-            case "Abgesetzt": return AppTheme.red
+            case "Laufend", "Returning Series": return AppTheme.seederGreen
+            case "Abgesetzt", "Canceled": return AppTheme.red
             default: return AppTheme.textSecondary
             }
         }()
@@ -445,13 +531,13 @@ struct MediaDetailView: View {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)
-            Text(status)
+            Text(localized)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(AppTheme.textPrimary)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+        .background(AppTheme.surfaceElevated.opacity(0.88), in: Capsule(style: .continuous))
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -465,14 +551,14 @@ struct MediaDetailView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Zur Watchlist")
+                    Text(L10n.addToWatchlist)
                         .font(.subheadline.weight(.bold))
                 }
                 .foregroundStyle(Color.black)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
                 .background(
-                    Color.white,
+                    AppTheme.accent,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
                 .lineLimit(1)
@@ -485,7 +571,7 @@ struct MediaDetailView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Als gesehen speichern")
+                    Text(L10n.markWatched)
                         .font(.subheadline.weight(.semibold))
                 }
                 .foregroundStyle(AppTheme.textPrimary)
@@ -502,18 +588,18 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - Saved Quick Toggles & Watched Date
+    // MARK: - Saved Quick Toggles & Optional Editable Watched Date
     private func savedTrackingSection(movie: Movie) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 quickToggleButton(
-                    title: "Watchlist",
+                    title: L10n.watchlist,
                     symbol: movie.isWatchlist && !movie.isWatched ? "bookmark.fill" : "bookmark",
                     isActive: movie.isWatchlist && !movie.isWatched,
                     activeColor: Color.white,
                     activeTextColor: Color.black
                 ) {
-                    Haptics.medium()
+                    trackingFeedbackTick += 1
                     withAnimation(.snappy(duration: 0.2)) {
                         if movie.isWatchlist && !movie.isWatched {
                             movie.isWatchlist = false
@@ -526,19 +612,16 @@ struct MediaDetailView: View {
                 }
 
                 quickToggleButton(
-                    title: "Gesehen",
+                    title: L10n.watched,
                     symbol: movie.isWatched ? "checkmark.circle.fill" : "checkmark.circle",
                     isActive: movie.isWatched,
                     activeColor: AppTheme.accent,
                     activeTextColor: Color.black
                 ) {
-                    Haptics.medium()
+                    trackingFeedbackTick += 1
                     withAnimation(.snappy(duration: 0.2)) {
                         movie.isWatched.toggle()
                         if movie.isWatched {
-                            if movie.watchedDate == nil {
-                                movie.watchedDate = .now
-                            }
                             movie.isWatchlist = false
                             if movie.isSeries {
                                 let regular = movie.seasons.filter { $0.number > 0 }.map { $0.number }
@@ -554,13 +637,13 @@ struct MediaDetailView: View {
                 }
 
                 quickToggleButton(
-                    title: "Favorit",
+                    title: L10n.favorite,
                     symbol: movie.isFavorite ? "heart.fill" : "heart",
                     isActive: movie.isFavorite,
                     activeColor: AppTheme.favorite,
                     activeTextColor: Color.white
                 ) {
-                    Haptics.light()
+                    trackingFeedbackTick += 1
                     withAnimation(.snappy(duration: 0.2)) {
                         movie.isFavorite.toggle()
                         try? modelContext.save()
@@ -569,26 +652,66 @@ struct MediaDetailView: View {
             }
 
             if movie.isWatched {
-                HStack {
-                    Label("Gesehen am", systemImage: "calendar")
+                HStack(spacing: 10) {
+                    Label(L10n.watchedOn, systemImage: "calendar")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
-                    DatePicker(
-                        "Gesehen am",
-                        selection: Binding(
-                            get: { movie.watchedDate ?? .now },
-                            set: { newDate in
-                                movie.watchedDate = newDate
+                    if let existingDate = movie.watchedDate {
+                        DatePicker(
+                            L10n.watchedOn,
+                            selection: Binding(
+                                get: { existingDate },
+                                set: { newDate in
+                                    movie.watchedDate = newDate
+                                    try? modelContext.save()
+                                }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .labelsHidden()
+                        .tint(AppTheme.accent)
+
+                        Button {
+                            Haptics.light()
+                            withAnimation(.snappy(duration: 0.18)) {
+                                movie.watchedDate = nil
                                 try? modelContext.save()
                             }
-                        ),
-                        displayedComponents: .date
-                    )
-                    .labelsHidden()
-                    .environment(\.locale, Locale(identifier: "de_CH"))
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.noDate)
+                    } else {
+                        Text(L10n.noDate)
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.textTertiary)
+                            .lineLimit(1)
+
+                        Button {
+                            Haptics.light()
+                            withAnimation(.snappy(duration: 0.18)) {
+                                movie.watchedDate = .now
+                                try? modelContext.save()
+                            }
+                        } label: {
+                            Text(L10n.setDate)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.black)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.accent, in: Capsule(style: .continuous))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -628,18 +751,19 @@ struct MediaDetailView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - TV Series Details & Interactive Staffel-Fortschritt
+    // MARK: - TV Series Details & Interactive Season Tracker
     private var seriesDetailsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Staffel-Fortschritt")
+                    Text(L10n.seasonProgress)
                         .font(.headline)
                         .foregroundStyle(AppTheme.textPrimary)
 
                     if !seriesSummaryText.isEmpty {
                         Text(seriesSummaryText)
                             .font(.caption.weight(.medium))
+                            .monospacedDigit()
                             .foregroundStyle(AppTheme.textSecondary)
                     }
                 }
@@ -651,7 +775,7 @@ struct MediaDetailView: View {
                     Button {
                         toggleAllSeasons(for: movie)
                     } label: {
-                        Text(completedCount == seasonsList.count ? "Zurücksetzen" : "Alle gesehen")
+                        Text(completedCount == seasonsList.count ? L10n.reset : L10n.allWatched)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(AppTheme.accent)
                             .padding(.horizontal, 10)
@@ -665,7 +789,6 @@ struct MediaDetailView: View {
             }
 
             if let movie = resolvedMovie, !seasonsList.isEmpty {
-                // Progress Bar
                 let progress = movie.seasonProgress
                 let completedCount = seasonsList.filter { movie.watchedSeasons.contains($0.number) }.count
 
@@ -683,13 +806,12 @@ struct MediaDetailView: View {
                     }
                     .frame(height: 6)
 
-                    Text("\(completedCount) von \(seasonsList.count) Staffeln gesehen")
+                    Text(L10n.seasonsCompleted(completedCount, of: seasonsList.count))
                         .font(.caption2.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textTertiary)
                 }
 
-                // Interactive Season Rows
                 VStack(spacing: 8) {
                     ForEach(seasonsList) { season in
                         let isDone = movie.watchedSeasons.contains(season.number)
@@ -701,7 +823,7 @@ struct MediaDetailView: View {
                                     .font(.system(size: 17, weight: .semibold))
                                     .foregroundStyle(isDone ? AppTheme.accent : AppTheme.textTertiary)
 
-                                Text("Staffel \(season.number)")
+                                Text(L10n.seasonLabel(season.number))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                                     .lineLimit(1)
@@ -717,7 +839,7 @@ struct MediaDetailView: View {
                                 Spacer()
 
                                 if let year = season.airYear, year > 0 {
-                                    Text("\(year)")
+                                    Text(String(year))
                                         .font(.caption2)
                                         .monospacedDigit()
                                         .foregroundStyle(AppTheme.textTertiary)
@@ -734,12 +856,11 @@ struct MediaDetailView: View {
                     }
                 }
             } else if !seasonsList.isEmpty {
-                // Read-only Season Preview for unsaved Draft
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(seasonsList) { season in
                             HStack(spacing: 5) {
-                                Text("Staffel \(season.number)")
+                                Text(L10n.seasonLabel(season.number))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                                 if season.episodeCount > 0 {
@@ -780,9 +901,6 @@ struct MediaDetailView: View {
             let regularNumbers = Set(seasonsList.map { $0.number })
             if !regularNumbers.isEmpty && regularNumbers.isSubset(of: watched) {
                 movie.isWatched = true
-                if movie.watchedDate == nil {
-                    movie.watchedDate = .now
-                }
                 movie.isWatchlist = false
             }
             try? modelContext.save()
@@ -800,9 +918,6 @@ struct MediaDetailView: View {
             } else {
                 movie.watchedSeasons = regularNumbers
                 movie.isWatched = true
-                if movie.watchedDate == nil {
-                    movie.watchedDate = .now
-                }
                 movie.isWatchlist = false
             }
             try? modelContext.save()
@@ -816,7 +931,7 @@ struct MediaDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(genres, id: \.self) { genre in
-                            Text(genre)
+                            Text(L10n.genre(genre))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .padding(.horizontal, 10)
@@ -832,9 +947,9 @@ struct MediaDetailView: View {
                 }
             }
 
-            if !overviewText.isEmpty {
+            if hasRealOverview {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Handlung")
+                    Text(L10n.synopsis)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textSecondary)
 
@@ -850,7 +965,7 @@ struct MediaDetailView: View {
                         }
 
                     if overviewText.count > 210 {
-                        Button(overviewExpanded ? "Weniger anzeigen" : "Mehr anzeigen") {
+                        Button(overviewExpanded ? L10n.showLess : L10n.showMore) {
                             withAnimation(.snappy(duration: 0.2)) {
                                 overviewExpanded.toggle()
                             }
@@ -863,13 +978,13 @@ struct MediaDetailView: View {
             }
 
             if isSeries && !creatorsList.isEmpty {
-                creditRow(label: "Idee", value: creatorsList.joined(separator: ", "))
+                creditRow(label: L10n.createdBy, value: creatorsList.joined(separator: ", "))
             } else if !directorText.isEmpty {
-                creditRow(label: isSeries ? "Produktion / Regie" : "Regie", value: directorText)
+                creditRow(label: isSeries ? L10n.crewFallback : L10n.director, value: directorText)
             }
 
             if !castList.isEmpty {
-                creditRow(label: "Besetzung", value: castList.prefix(6).joined(separator: ", "))
+                creditRow(label: L10n.cast, value: castList.prefix(6).joined(separator: ", "))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -891,7 +1006,7 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - Personal Rating & Comment Section
+    // MARK: - 10-Star Rating & Short Multi-Line Personal Note
     private func personalReviewSection(movie: Movie) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             RatingControlView(
@@ -906,12 +1021,12 @@ struct MediaDetailView: View {
             )
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Persönliche Notiz")
+                Text(L10n.personalNote)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textSecondary)
 
                 TextField(
-                    "Kurzer Kommentar (wird beim Markdown-Export übernommen)…",
+                    L10n.notePlaceholder,
                     text: Binding(
                         get: { movie.userComment },
                         set: { newComment in
@@ -938,16 +1053,17 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - Swiss Streaming Section
+    // MARK: - Streaming Section (Inner Horizontal Margins Fix Clipping!)
     private var streamingSection: some View {
         let regionCode = AppSettings.shared.watchRegion
         let grouped = groupedProviders(streamingProviders)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Streaming (\(regionCode))")
+                Text(L10n.streamingTitle(region: regionCode))
                     .font(.headline)
                     .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
 
                 Spacer()
 
@@ -955,6 +1071,7 @@ struct MediaDetailView: View {
                     Text("JustWatch / TMDB")
                         .font(.caption2)
                         .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
                 }
             }
 
@@ -963,7 +1080,7 @@ struct MediaDetailView: View {
                     Image(systemName: "play.tv")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(AppTheme.textTertiary)
-                    Text("Aktuell kein Streaming-Abo in \(regionCode) gelistet.")
+                    Text(L10n.noStreaming(region: regionCode))
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.textSecondary)
                 }
@@ -974,18 +1091,23 @@ struct MediaDetailView: View {
                     in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
                 )
             } else {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(grouped, id: \.title) { group in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(group.title)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.textSecondary)
+                                .padding(.horizontal, 14)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(group.providers) { provider in
                                         HStack(spacing: 8) {
-                                            ProviderIconBadge(provider: provider, size: 24)
+                                            ProviderIconBadge(
+                                                provider: provider,
+                                                size: 22,
+                                                cornerRadius: 5
+                                            )
                                             Text(provider.name)
                                                 .font(.subheadline.weight(.medium))
                                                 .foregroundStyle(AppTheme.textPrimary)
@@ -1001,10 +1123,11 @@ struct MediaDetailView: View {
                                     }
                                 }
                             }
+                            .contentMargins(.horizontal, 14, for: .scrollContent)
                         }
                     }
                 }
-                .padding(14)
+                .padding(.vertical, 14)
                 .background(
                     AppTheme.surface,
                     in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
@@ -1033,16 +1156,16 @@ struct MediaDetailView: View {
 
         var buckets: [ProviderBucket] = []
         if !streamItems.isEmpty {
-            buckets.append(ProviderBucket(title: "Im Abo / Stream", providers: streamItems))
+            buckets.append(ProviderBucket(title: L10n.bucketStream, providers: streamItems))
         }
         if !rentItems.isEmpty {
-            buckets.append(ProviderBucket(title: "Leihen", providers: rentItems))
+            buckets.append(ProviderBucket(title: L10n.bucketRent, providers: rentItems))
         }
         if !buyItems.isEmpty {
-            buckets.append(ProviderBucket(title: "Kaufen", providers: buyItems))
+            buckets.append(ProviderBucket(title: L10n.bucketBuy, providers: buyItems))
         }
         if !cinemaItems.isEmpty {
-            buckets.append(ProviderBucket(title: "Kino", providers: cinemaItems))
+            buckets.append(ProviderBucket(title: L10n.bucketCinema, providers: cinemaItems))
         }
         return buckets
     }
@@ -1178,7 +1301,6 @@ struct MediaDetailView: View {
     }
 
     private func loadFullDetailsIfNeeded() async {
-        // If not yet saved in SwiftData, fetch full TMDB details & magnets for the preview draft
         guard resolvedMovie == nil, let draft = activeDraft, draft.id > 0 else {
             return
         }
@@ -1225,7 +1347,7 @@ struct MediaDetailView: View {
                 draftState = fullDraft
             }
         } catch {
-            // Keep initial draft preview gracefully if offline or no TMDB API key
+            // Keep initial draft preview gracefully if offline or no TMDB key
         }
     }
 }

@@ -6,6 +6,18 @@ struct LibraryFilterSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    private var providerLogoLookup: [String: String] {
+        var map: [String: String] = [:]
+        for item in libraryItems {
+            for p in item.streamingProviders {
+                if let logo = p.logoURL, !logo.isEmpty, map[p.name] == nil {
+                    map[p.name] = logo
+                }
+            }
+        }
+        return map
+    }
+
     private var availableProviders: [String] {
         var seen = Set<String>()
         var ordered: [String] = []
@@ -29,17 +41,11 @@ struct LibraryFilterSheet: View {
     }
 
     private var availableGenres: [String] {
-        // Show canonical genres cleanly ordered, prioritizing genres present in library, plus any custom genres
-        var libraryGenreCounts: [String: Int] = [:]
-        for item in libraryItems {
-            for genre in item.genres {
-                libraryGenreCounts[genre, default: 0] += 1
-            }
-        }
-
         var result = GenreCatalog.canonical
-        for extra in libraryGenreCounts.keys where !result.contains(extra) {
-            result.append(extra)
+        for item in libraryItems {
+            for genre in item.genres where !genre.isEmpty && !result.contains(genre) {
+                result.append(genre)
+            }
         }
         return result
     }
@@ -49,16 +55,19 @@ struct LibraryFilterSheet: View {
     }
 
     var body: some View {
+        let logos = providerLogoLookup
+        let regionCode = AppSettings.shared.watchRegion
+
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     // 1. Media Type
                     VStack(alignment: .leading, spacing: 10) {
-                        sectionHeader(title: "Medientyp", subtitle: nil)
+                        sectionHeader(title: L10n.mediaType, subtitle: nil)
 
-                        Picker("Medientyp", selection: $filterState.mediaType) {
+                        Picker(L10n.mediaType, selection: $filterState.mediaType) {
                             ForEach(MediaTypeFilter.allCases) { option in
-                                Text(option.rawValue).tag(option)
+                                Text(option.localizedTitle).tag(option)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -72,16 +81,16 @@ struct LibraryFilterSheet: View {
                         in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
                     )
 
-                    // 2. Swiss Streaming Providers
+                    // 2. Streaming Providers
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             sectionHeader(
-                                title: "Streaming (CH)",
-                                subtitle: filterState.providers.isEmpty ? nil : "\(filterState.providers.count) ausgewählt"
+                                title: L10n.streamingTitle(region: regionCode),
+                                subtitle: filterState.providers.isEmpty ? nil : L10n.selectedCount(filterState.providers.count)
                             )
                             Spacer()
                             if !filterState.providers.isEmpty {
-                                Button("Alle") {
+                                Button(L10n.reset) {
                                     Haptics.light()
                                     withAnimation(.snappy(duration: 0.2)) {
                                         filterState.providers.removeAll()
@@ -89,6 +98,8 @@ struct LibraryFilterSheet: View {
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         }
 
@@ -115,15 +126,18 @@ struct LibraryFilterSheet: View {
                                         ProviderIconBadge(
                                             provider: StreamingProvider(
                                                 id: providerName,
-                                                name: providerName
+                                                name: providerName,
+                                                logoURL: logos[providerName] ?? AppTheme.defaultProviderLogoURL(for: providerName)
                                             ),
-                                            size: 22
+                                            size: 22,
+                                            cornerRadius: 5
                                         )
 
                                         Text(providerName)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
                                             .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
 
                                         Spacer(minLength: 2)
 
@@ -136,7 +150,7 @@ struct LibraryFilterSheet: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 9)
                                     .background(
-                                        isSelected ? Color.white : AppTheme.surfaceElevated,
+                                        isSelected ? AppTheme.accent : AppTheme.surfaceElevated,
                                         in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     )
                                 }
@@ -150,16 +164,16 @@ struct LibraryFilterSheet: View {
                         in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
                     )
 
-                    // 3. Broad Genres
+                    // 3. Broad Genres (FlowLayout prevents long German words like "Dokumentation" from truncating!)
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             sectionHeader(
-                                title: "Genres",
-                                subtitle: filterState.genres.isEmpty ? nil : "\(filterState.genres.count) ausgewählt"
+                                title: L10n.genres,
+                                subtitle: filterState.genres.isEmpty ? nil : L10n.selectedCount(filterState.genres.count)
                             )
                             Spacer()
                             if !filterState.genres.isEmpty {
-                                Button("Alle") {
+                                Button(L10n.reset) {
                                     Haptics.light()
                                     withAnimation(.snappy(duration: 0.2)) {
                                         filterState.genres.removeAll()
@@ -167,15 +181,12 @@ struct LibraryFilterSheet: View {
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         }
 
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.adaptive(minimum: 98), spacing: 8)
-                            ],
-                            spacing: 8
-                        ) {
+                        FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                             ForEach(availableGenres, id: \.self) { genre in
                                 let isSelected = filterState.genres.contains(genre)
                                 Button {
@@ -188,17 +199,17 @@ struct LibraryFilterSheet: View {
                                         }
                                     }
                                 } label: {
-                                    Text(genre)
+                                    Text(L10n.genre(genre))
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 9)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 8)
                                         .background(
-                                            isSelected ? Color.white : AppTheme.surfaceElevated,
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            isSelected ? AppTheme.accent : AppTheme.surfaceElevated,
+                                            in: Capsule(style: .continuous)
                                         )
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -213,12 +224,12 @@ struct LibraryFilterSheet: View {
                 .padding(16)
             }
             .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle(filterState.isActive ? "Filter (\(filterState.activeCount))" : "Filter")
+            .navigationTitle(filterState.isActive ? "\(L10n.filters) (\(filterState.activeCount))" : L10n.filters)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if filterState.isActive {
-                        Button("Zurücksetzen") {
+                        Button(L10n.reset) {
                             Haptics.medium()
                             withAnimation(.snappy(duration: 0.2)) {
                                 filterState.reset()
@@ -232,8 +243,10 @@ struct LibraryFilterSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        Text("Anzeigen (\(matchingCount))")
+                        Text(L10n.showResultsCount(matchingCount))
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
@@ -241,6 +254,7 @@ struct LibraryFilterSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
+        .tint(AppTheme.accent)
     }
 
     @ViewBuilder
@@ -249,11 +263,13 @@ struct LibraryFilterSheet: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
 
             if let subtitle {
                 Text(subtitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
             }
         }
     }

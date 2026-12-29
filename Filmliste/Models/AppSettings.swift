@@ -8,11 +8,23 @@ enum MagnetProviderMode: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    @MainActor
+    var localizedTitle: String {
+        let isEN = AppSettings.shared.appLanguage == .en
+        switch self {
+        case .customJSON: return "Custom JSON API"
+        case .torznab: return "Torznab (Prowlarr / Jackett)"
+        case .disabled: return isEN ? "Disabled (Manual Only)" : "Deaktiviert (Manuell)"
+        }
+    }
+
+    @MainActor
     var shortLabel: String {
+        let isEN = AppSettings.shared.appLanguage == .en
         switch self {
         case .customJSON: return "JSON-API"
         case .torznab: return "Torznab"
-        case .disabled: return "Aus"
+        case .disabled: return isEN ? "Off" : "Aus"
         }
     }
 }
@@ -62,6 +74,30 @@ struct MetadataLanguage: Identifiable, Hashable {
 final class AppSettings {
     static let shared = AppSettings()
 
+    var appLanguage: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage)
+            if syncMetadataWithAppLanguage {
+                let target = appLanguage.defaultTMDBLanguageCode
+                if languageCode != target {
+                    languageCode = target
+                }
+            }
+        }
+    }
+
+    var syncMetadataWithAppLanguage: Bool {
+        didSet {
+            UserDefaults.standard.set(syncMetadataWithAppLanguage, forKey: Keys.syncMetadataLanguage)
+            if syncMetadataWithAppLanguage {
+                let target = appLanguage.defaultTMDBLanguageCode
+                if languageCode != target {
+                    languageCode = target
+                }
+            }
+        }
+    }
+
     var tmdbAPIKey: String {
         didSet { UserDefaults.standard.set(tmdbAPIKey, forKey: Keys.tmdbAPIKey) }
     }
@@ -99,6 +135,8 @@ final class AppSettings {
     }
 
     private enum Keys {
+        static let appLanguage = "filmliste.appLanguage"
+        static let syncMetadataLanguage = "filmliste.syncMetadataLanguage"
         static let tmdbAPIKey = "filmliste.tmdbAPIKey"
         static let omdbAPIKey = "filmliste.omdbAPIKey"
         static let watchRegion = "filmliste.watchRegion"
@@ -114,17 +152,29 @@ final class AppSettings {
     enum StorageKeys {
         static let libraryViewMode = "filmliste.libraryViewMode"
         static let librarySort = "filmliste.librarySort"
+        static let watchedSort = "filmliste.watchedSort"
         static let recentSearches = "filmliste.recentSearches"
+        static let appLanguage = "filmliste.appLanguage"
     }
 
     private init() {
         let defaults = UserDefaults.standard
+
+        let storedAppLang = defaults.string(forKey: Keys.appLanguage)
+        let resolvedAppLang = storedAppLang.flatMap { AppLanguage(rawValue: $0) } ?? .de
+        self.appLanguage = resolvedAppLang
+
+        if defaults.object(forKey: Keys.syncMetadataLanguage) != nil {
+            self.syncMetadataWithAppLanguage = defaults.bool(forKey: Keys.syncMetadataLanguage)
+        } else {
+            self.syncMetadataWithAppLanguage = true
+        }
+
         self.tmdbAPIKey = defaults.string(forKey: Keys.tmdbAPIKey) ?? ""
         self.omdbAPIKey = defaults.string(forKey: Keys.omdbAPIKey) ?? ""
         self.watchRegion = defaults.string(forKey: Keys.watchRegion) ?? "CH"
 
-        // TMDB has almost no de-CH translations (empty overviews) – use de-DE instead.
-        let storedLanguage = defaults.string(forKey: Keys.languageCode) ?? "de-DE"
+        let storedLanguage = defaults.string(forKey: Keys.languageCode) ?? resolvedAppLang.defaultTMDBLanguageCode
         self.languageCode = storedLanguage == "de-CH" ? "de-DE" : storedLanguage
 
         if let rawMode = defaults.string(forKey: Keys.magnetMode),
@@ -160,6 +210,7 @@ final class AppSettings {
     var hasTMDBKey: Bool { !cleanTMDBKey.isEmpty }
 
     var regionName: String {
-        WatchRegion.all.first(where: { $0.code == watchRegion })?.name ?? watchRegion
+        let base = WatchRegion.all.first(where: { $0.code == watchRegion })?.name ?? watchRegion
+        return L10n.regionName(code: watchRegion, fallback: base)
     }
 }

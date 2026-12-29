@@ -16,9 +16,9 @@ struct LibraryListRowView: View {
         if !item.yearText.isEmpty {
             parts.append(item.yearText)
         }
-        parts.append(item.mediaType.label)
+        parts.append(item.mediaType.localizedLabel)
         if let firstGenre = item.genres.first, !firstGenre.isEmpty {
-            parts.append(firstGenre)
+            parts.append(L10n.genre(firstGenre))
         }
         return parts.joined(separator: " • ")
     }
@@ -40,8 +40,8 @@ struct LibraryListRowView: View {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(.white)
-                        .padding(4)
-                        .background(Color.black.opacity(0.65), in: Circle())
+                        .frame(width: 20, height: 20)
+                        .posterOverlayClearGlassCircle(backingOpacity: 0.65)
                         .padding(4)
                 }
             }
@@ -73,9 +73,11 @@ struct LibraryListRowView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    if let imdb = item.imdbRating, imdb > 0 {
-                        IMDbBadge(score: imdb, isEstimated: item.imdbIsEstimated, compact: true)
-                    }
+                    MediaScoreBadge(
+                        imdbScore: item.verifiedIMDbRating,
+                        tmdbScore: item.displayTMDBRating,
+                        compact: true
+                    )
 
                     if let myRating = item.userRating {
                         PersonalRatingBadge(rating: myRating, compact: true)
@@ -84,6 +86,7 @@ struct LibraryListRowView: View {
                     if item.isSeries && !item.seriesSummary.isEmpty {
                         Text(item.seriesSummary)
                             .font(.caption2)
+                            .monospacedDigit()
                             .foregroundStyle(AppTheme.textTertiary)
                             .lineLimit(1)
                     }
@@ -97,7 +100,8 @@ struct LibraryListRowView: View {
                 ProviderIconsRow(
                     providers: item.streamingProviders,
                     maxVisible: 3,
-                    iconSize: 20
+                    iconSize: 18,
+                    cornerRadius: 4.5
                 )
 
                 Image(systemName: "chevron.right")

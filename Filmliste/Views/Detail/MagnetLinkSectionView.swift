@@ -13,9 +13,11 @@ struct MagnetLinkSectionView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var sortOption: MagnetSortOption = .bestQuality
+    @State private var hideZeroSeeders: Bool = false
     @State private var packFilter: PackFilter = .all
     @State private var expandedLinkIDs: Set<String> = []
     @State private var copiedLinkID: String?
+    @State private var copyFeedbackTick: Int = 0
     @State private var isShowingManualSheet = false
 
     enum PackFilter: Hashable, Identifiable {
@@ -31,10 +33,11 @@ struct MagnetLinkSectionView: View {
             }
         }
 
-        var label: String {
+        @MainActor
+        var localizedLabel: String {
             switch self {
-            case .all: return "Alle"
-            case .complete: return "Komplett"
+            case .all: return L10n.all
+            case .complete: return L10n.packComplete
             case .season(let s): return String(format: "S%02d", s)
             }
         }
@@ -61,6 +64,10 @@ struct MagnetLinkSectionView: View {
 
     private var displayedLinks: [MagnetLinkItem] {
         let filtered = magnetLinks.filter { item in
+            if hideZeroSeeders, let seeders = item.seeders, seeders == 0, item.addedManually != true {
+                return false
+            }
+
             guard mediaType == .tv else { return true }
             switch packFilter {
             case .all:
@@ -85,14 +92,19 @@ struct MagnetLinkSectionView: View {
         return sortOption.sort(filtered)
     }
 
+    private var hasZeroSeederLinks: Bool {
+        magnetLinks.contains { $0.seeders == 0 && $0.addedManually != true }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Header Row
+        VStack(alignment: .leading, spacing: 12) {
+            // Row 1: Uncrowded Full Title + Count + Refresh & + Manual
             HStack(spacing: 10) {
-                Text("Magnet-Links (CH)")
+                Text(L10n.magnetLinks)
                     .font(.headline)
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 if !magnetLinks.isEmpty {
                     Text("\(displayedLinks.count)")
@@ -106,34 +118,8 @@ struct MagnetLinkSectionView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 8)
 
-                // Sort Menu
-                if magnetLinks.count > 1 {
-                    Menu {
-                        Picker("Sortierung", selection: $sortOption) {
-                            ForEach(MagnetSortOption.allCases) { option in
-                                Label(option.rawValue, systemImage: option.symbol)
-                                    .tag(option)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(sortOption.rawValue)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6.5)
-                        .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-
-                // Reload Button
                 if let onReload {
                     Button {
                         Haptics.light()
@@ -157,23 +143,22 @@ struct MagnetLinkSectionView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isRefreshing)
-                    .accessibilityLabel("Magnet-Links neu laden")
+                    .accessibilityLabel(L10n.refreshMetadata)
                 }
 
-                // + Manuell Button
                 Button {
                     Haptics.light()
                     isShowingManualSheet = true
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: "plus")
                             .font(.system(size: 11, weight: .bold))
-                        Text("Manuell")
+                        Text(L10n.manual)
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(AppTheme.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6.5)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
                     .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -181,7 +166,63 @@ struct MagnetLinkSectionView: View {
                 .buttonStyle(.plain)
             }
 
-            // TV Series Season Pack Chips
+            // Row 2: Horizontal Sort & 0-Seeder Filter Bar (zero header squeezing!)
+            if !magnetLinks.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(MagnetSortOption.allCases) { option in
+                            let isSelected = sortOption == option
+                            Button {
+                                Haptics.selection()
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    sortOption = option
+                                }
+                            } label: {
+                                Text(option.localizedTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6.5)
+                                    .background(
+                                        isSelected ? AppTheme.accent : AppTheme.surfaceElevated,
+                                        in: Capsule(style: .continuous)
+                                    )
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if hasZeroSeederLinks || hideZeroSeeders {
+                            Button {
+                                Haptics.selection()
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    hideZeroSeeders.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: hideZeroSeeders ? "checkmark.circle.fill" : "line.3.horizontal.decrease")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text(L10n.hideZeroSeeders)
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(hideZeroSeeders ? Color.black : AppTheme.textSecondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6.5)
+                                .background(
+                                    hideZeroSeeders ? AppTheme.accent : AppTheme.surfaceElevated,
+                                    in: Capsule(style: .continuous)
+                                )
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            // Row 3: TV Series Season Pack Chips
             if mediaType == .tv {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -202,7 +243,7 @@ struct MagnetLinkSectionView: View {
                                     }
                                 }
                             } label: {
-                                Text(chip.label)
+                                Text(chip.localizedLabel)
                                     .font(.caption.weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
@@ -232,6 +273,7 @@ struct MagnetLinkSectionView: View {
                 }
             }
         }
+        .sensoryFeedback(.success, trigger: copyFeedbackTick)
         .sheet(isPresented: $isShowingManualSheet) {
             ManualMagnetSheet { newLink in
                 if let onAddManual {
@@ -250,7 +292,6 @@ struct MagnetLinkSectionView: View {
         let isCopied = copiedLinkID == link.id
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Top Row: SpecPills + File Size + Seeders Dot + Indexer
             VStack(alignment: .leading, spacing: 7) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
@@ -290,10 +331,10 @@ struct MagnetLinkSectionView: View {
                             Circle()
                                 .fill(seederColor(seeders))
                                 .frame(width: 7, height: 7)
-                            Text("\(seeders) Seeder")
+                            Text(L10n.seeders(seeders))
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundStyle(AppTheme.textSecondary)
+                                .foregroundStyle(seeders == 0 ? AppTheme.red : AppTheme.textSecondary)
                         }
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -301,14 +342,14 @@ struct MagnetLinkSectionView: View {
 
                     Spacer(minLength: 4)
 
-                    Text(link.addedManually == true ? "Manuell" : link.sourceName)
+                    Text(link.addedManually == true ? L10n.manual : link.sourceName)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(AppTheme.textTertiary)
                         .lineLimit(1)
                 }
             }
 
-            // Middle: Release Name (2-line clean preview, expandable on tap)
+            // Release Name (2-line clean preview, expandable on tap)
             Button {
                 Haptics.selection()
                 withAnimation(.snappy(duration: 0.18)) {
@@ -335,7 +376,7 @@ struct MagnetLinkSectionView: View {
             }
             .buttonStyle(.plain)
 
-            // Bottom Actions: Non-wrapping Kopieren & Öffnen
+            // Non-wrapping Kopieren/Copy & Öffnen/Open Buttons
             HStack(spacing: 8) {
                 Button {
                     copyMagnet(link)
@@ -343,7 +384,7 @@ struct MagnetLinkSectionView: View {
                     HStack(spacing: 5) {
                         Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(isCopied ? "Kopiert ✓" : "Kopieren")
+                        Text(isCopied ? L10n.copied : L10n.copy)
                             .font(.caption.weight(.bold))
                     }
                     .foregroundStyle(isCopied ? Color.black : AppTheme.textPrimary)
@@ -366,7 +407,7 @@ struct MagnetLinkSectionView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.up.right.square")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("Öffnen")
+                            Text(L10n.open)
                                 .font(.caption.weight(.semibold))
                         }
                         .foregroundStyle(AppTheme.textPrimary)
@@ -394,14 +435,14 @@ struct MagnetLinkSectionView: View {
             Button {
                 copyMagnet(link)
             } label: {
-                Label("Magnet-URI kopieren", systemImage: "doc.on.doc")
+                Label(L10n.copyMagnetURI, systemImage: "doc.on.doc")
             }
 
             if let url = URL(string: link.magnetURI) {
                 Button {
                     openURL(url)
                 } label: {
-                    Label("Magnet-Link öffnen", systemImage: "arrow.up.right.square")
+                    Label(L10n.openMagnetLink, systemImage: "arrow.up.right.square")
                 }
             }
 
@@ -410,29 +451,25 @@ struct MagnetLinkSectionView: View {
             Button(role: .destructive) {
                 removeMagnet(link)
             } label: {
-                Label("Magnet-Link löschen", systemImage: "trash")
+                Label(L10n.deleteMagnetLink, systemImage: "trash")
             }
         }
     }
 
     private var emptyMagnetsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: "link")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(AppTheme.textTertiary)
-                Text(magnetLinks.isEmpty ? "Keine Magnet-Links hinterlegt" : "Keine Treffer für diesen Staffel-Filter")
+                Text(magnetLinks.isEmpty ? L10n.noMagnetsTitle : L10n.noMagnetsFilteredTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textSecondary)
             }
 
-            Text(
-                magnetLinks.isEmpty
-                    ? "Füge über «+ Manuell» eine Magnet-URI ein oder lade Releases über deinen konfigurierten Indexer."
-                    : "Wähle «Alle» oder tippe auf Neu laden, um gezielt nach dieser Staffel zu suchen."
-            )
-            .font(.caption)
-            .foregroundStyle(AppTheme.textTertiary)
+            Text(magnetLinks.isEmpty ? L10n.noMagnetsSubtitle : L10n.noMagnetsFilteredSubtitle)
+                .font(.caption)
+                .foregroundStyle(AppTheme.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -454,14 +491,14 @@ struct MagnetLinkSectionView: View {
     }
 
     private func seederColor(_ seeders: Int) -> Color {
-        if seeders >= 20 { return AppTheme.green }
+        if seeders >= 20 { return AppTheme.seederGreen }
         if seeders >= 5 { return AppTheme.amber }
         return AppTheme.red
     }
 
     private func copyMagnet(_ link: MagnetLinkItem) {
         UIPasteboard.general.string = link.magnetURI
-        Haptics.success()
+        copyFeedbackTick += 1
         withAnimation(.snappy(duration: 0.18)) {
             copiedLinkID = link.id
         }
@@ -513,7 +550,7 @@ private struct ManualMagnetSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Magnet-URI oder Info-Hash")
+                            Text(L10n.magnetInputHeader)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.textSecondary)
 
@@ -530,7 +567,7 @@ private struct ManualMagnetSheet: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "doc.on.clipboard")
-                                    Text("Einfügen")
+                                    Text(L10n.paste)
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.accent)
@@ -567,12 +604,12 @@ private struct ManualMagnetSheet: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Release-Name (optional)")
+                            Text(L10n.releaseNameOptional)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.textSecondary)
 
                             TextField(
-                                extractedName ?? "z. B. Movie.2024.2160p.UHD.BluRay.x265",
+                                extractedName ?? "Movie.2024.2160p.UHD.BluRay.x265",
                                 text: $customTitle
                             )
                             .foregroundStyle(AppTheme.textPrimary)
@@ -584,11 +621,11 @@ private struct ManualMagnetSheet: View {
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Dateigrösse (optional)")
+                            Text(L10n.fileSizeOptional)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.textSecondary)
 
-                            TextField("z. B. 24.8 GB", text: $sizeInput)
+                            TextField("24.8 GB", text: $sizeInput)
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .padding(12)
                                 .background(
@@ -613,18 +650,18 @@ private struct ManualMagnetSheet: View {
                 .padding(16)
             }
             .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle("Magnet-Link hinzufügen")
+            .navigationTitle(L10n.addMagnetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Schliessen") {
+                    Button(L10n.close) {
                         dismiss()
                     }
                     .foregroundStyle(AppTheme.textSecondary)
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Speichern") {
+                    Button(L10n.save) {
                         saveManualMagnet()
                     }
                     .fontWeight(.semibold)
@@ -635,6 +672,7 @@ private struct ManualMagnetSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
+        .tint(AppTheme.accent)
     }
 
     private func saveManualMagnet() {
@@ -642,7 +680,7 @@ private struct ManualMagnetSheet: View {
         let titleCandidate = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = !titleCandidate.isEmpty
             ? titleCandidate
-            : (MagnetURIBuilder.extractDisplayName(from: raw) ?? "Manueller Magnet-Link")
+            : (MagnetURIBuilder.extractDisplayName(from: raw) ?? L10n.manualMagnetFallbackTitle)
 
         let directURI = raw.lowercased().hasPrefix("magnet:?") ? raw : nil
         let hashCandidate = directURI == nil ? raw : nil
@@ -653,7 +691,7 @@ private struct ManualMagnetSheet: View {
             displayName: resolvedTitle
         ) else {
             Haptics.medium()
-            errorMessage = "Bitte gib eine gültige magnet:?xt=urn:btih:... URI oder einen 40-stelligen Info-Hash ein."
+            errorMessage = L10n.invalidMagnetError
             return
         }
 
