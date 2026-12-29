@@ -1,40 +1,40 @@
-# Filmliste v2 (iOS 17+ • SwiftUI & SwiftData)
+# Filmliste v2.0 (iOS 18+ / iOS 26 Liquid Glass • SwiftUI & SwiftData)
 
-Native, ultraschnelle iOS-App im rahmenlosen **OLED-Dark-Design** (`#000000` / `#141416`) zur Verwaltung deiner persönlichen **Film- und Serien-Bibliothek** mit Schweizer Streaming-Verfügbarkeit (`CH`), einheitlicher 10er-Bewertungsskala und Magnet-Link-Integration.
+Native, ultraschnelle iOS-App im rahmenlosen **OLED-Dark-Design** (`#000000` / `#121214` / `#1C1C1E`) mit **iOS 26 Liquid Glass**, **Cinema-Yellow-Akzent** (`#F5C518`), Live-Sprachumschaltung (**Deutsch / English**), Schweizer Streaming-Verfügbarkeit (`CH`), taktiler **10-Sterne-Bewertungsskala** und Magnet-Link-Integration.
 
 ---
 
-## Highlights in v2
+## Highlights in v2.0
 
-1. **Filme & TV-Serien in einer Bibliothek (`LibraryView`)**
-   - Flüssiges **2-Spalten-Poster-Raster** oder kompakte **Listenansicht** mit lokalem Memory- & SHA-256-Disk-Cache (`ImageCacheService`).
-   - Kombinierbare Facetten-Filter für **Medientyp** (*Alle*, *Filme*, *Serien*), **Status** (*Watchlist*, *Gesehen*, *Favoriten*), **Schweizer Streaming-Dienste** (*Netflix*, *Prime Video*, *Disney+*, *Apple TV+*, *blue TV*, *HBO Max*, *Sky/WOW*, *Paramount+*) und **Genres**.
-   - Serien-Unterstützung mit Staffel- & Episodenanzahl, Serienstatus (*Laufend*, *Beendet*) sowie interaktivem **Staffel-Fortschritt**.
+1. **iOS 26 Liquid Glass & Kino-Atmosphäre (`RootTabView`, `LiquidGlassModifiers`)**
+   - Native SwiftUI `TabView` / `Tab`-Navigation mit `.tabBarMinimizeBehavior(.onScrollDown)`: **Bibliothek**, **Gesehen**, **Profil** sowie abgesetztem **Suche**-Tab (`role: .search`), der sich als Liquid-Glass-Suchleiste entfaltet.
+   - `GlassEffectContainer` & `.glassEffect(...)` ausschliesslich auf schwebenden Navigations- und Steuerelementen (inkl. `#available(iOS 26.0, *)`-Fallbacks für iOS 18+).
+   - **Poster-adaptive Hintergrundstimmung** (`PosterPaletteService`) und native **Zoom-Posterübergänge** (`.navigationTransition(.zoom)`) in die Detailansicht.
+   - Einheitliches **Cinema Yellow** (`#F5C518` / `#FFD60A`) als App-Tint ohne störende Rahmenlinien.
 
-2. **Live-Suche & Entdecken (`SearchView`)**
-   - **3-Spalten-Discovery-Grid** mit ~300 ms Debounce über TMDB (`/search/multi`, `/trending/all/week`) sowie Offline-Fallback-Katalog.
-   - Sofortiges **1-Tap-Hinzufügen (`+`)**: Speichert den Titel direkt in SwiftData und indexiert im Hintergrund automatisch deutsche Metadaten, IMDb-/TMDB-Wertung, CH-Streaming-Anbieter und Magnet-Links.
-   - Detailansicht (`MediaDetailView`) lässt sich bereits vor dem Speichern direkt aus der Suche öffnen.
+2. **Deutsch / English Live-Umschaltung (`AppLocalization`)**
+   - Umschaltbar direkt in den **Einstellungen** (**Deutsch** | **English**) – sofort ohne Neustart inklusive singular-/plural-korrekter Texte, Datumsformate und optionaler Synchronisation der TMDB-Metadatensprache (`de-DE` / `en-US`).
 
-3. **Einheitliches Bewertungssystem (1.0 – 10.0 in 0.5-Schritten)**
-   - Taktile 20-Stufen-Bewertung (`RatingControlView`) mit kompakter Darstellung ohne unnötige Nachkommastellen (`8/10`, `8.5/10`).
-   - Markantes goldenes **IMDb-Badge** (`#F5C518`) – exakt via optionalem OMDb-Key oder als TMDB-Schätzung.
-   - Chronologisches Tagebuch aller gesehenen Titel nach Monat gruppiert (`WatchedView`).
+3. **Bibliothek & Live-Suche (`LibraryView`, `SearchView`)**
+   - Pixelgenaues **2-Spalten-Poster-Raster** oder kompakte **Listenansicht** mit kombiniertem Status-, Medientyp-, Genre- und **CH-Streaming**-Filter.
+   - Einheitliche `#141414`-hinterlegte **Streaming-App-Logos** (`18×18` / `22×22`) inklusive angeglichenem `+N`-Badge und sauberem horizontalen Padding in der Detailansicht.
+   - **3-Spalten-Discovery-Grid** mit ~300 ms Debounce (`/search/multi`, `/trending/all/week`), kontraststarken Dark-Glass `+` / Cinema-Yellow `✓`-Badges, korrekter TV-Genre-Zuordnung (`10765` *Sci-Fi & Fantasy*, `10759` *Action & Abenteuer*) und konsistenten Zeilenhöhen.
 
-4. **Magnet-Links & Release-Spec-Parser (CH Eigengebrauch)**
-   - Unterstützt selbstgehostete **Torznab-Endpoints** (*Prowlarr / Jackett*) für Filme (`cat=2000`) und Serien/Staffel-Pakete (`cat=5000`), **Custom-JSON-APIs** sowie manuelles Einfügen.
-   - `ReleaseNameParser` erkennt automatisch technische Qualitätsmerkmale aus Release-Namen (*4K UHD*, *1080p*, *BluRay Remux*, *WEB-DL*, *Dolby Vision*, *HDR10+*, *HEVC / x265*, *TrueHD Atmos*, *DTS-HD MA*, *MULTI / DE / EN*, *S01 / Komplett*) und sortiert nach **Beste Qualität**, **Meiste Seeder** oder **Kleinste Grösse**.
-   - Verarbeitet ausschliesslich reine `magnet:?xt=urn:btih:…`-URIs (keine `.torrent`-Dateien).
+4. **Taktile 10.0-Sterne-Bewertung & ehrliche IMDb-/TMDB-Werte**
+   - Klassische **10 Cinema-Yellow-Sterne** in **0.5-Schritten** (`0.5`–`10.0`) mit Tippen (linke/rechte Hälfte), horizontalem Scrubbing, `-0.5`/`+0.5`-Feinjustierung, Löschen-Button und Haptik (`RatingControlView`).
+   - Gelbe **IMDb-Badges** erscheinen ausschliesslich bei echt verifizierten OMDb-Scores; sonst werden ehrliche neutrale **TMDB-Werte** angezeigt (keine falschen Labels auf unbewerteten Titeln).
 
-5. **Profil, Statistiken, Markdown-Checklisten & JSON-Vollbackup (`ProfileView`)**
-   - Übersicht über Gesamtbibliothek, Abschlussquote, gesamte **Schauzeit** (Tage & Stunden), Bewertungsdurchschnitt, Top-Genres und **CH-Streaming-Abdeckung**.
-   - **Markdown-Checklisten-Export & -Import** (Datei oder Zwischenablage) mit automatischer TMDB-Titelauflösung:
-     ```markdown
-     - [ ] Thor: Ragnarok
-     - [x] Dune: Part Two 8.5/10 Bildgewaltiges Meisterwerk
-     - [x] Severance 9/10
-     ```
-   - Verlustfreies **JSON-Vollbackup** (`Filmliste-Backup.json`) inklusive Staffelfortschritt, Streams, Magnet-Links, Bewertungen und Notizen.
+5. **Magnet-Links & Upgrade des Release-Parsers (CH Eigengebrauch)**
+   - Zweizeiliger Header mit Sortierung (**Beste Qualität**, **Meiste Seeder**, **Grösse**) und Filter **Ohne 0 Seeder**; tote `0 Seeder`-Torrents werden in der Qualitätssortierung automatisch stark abgewertet.
+   - `ReleaseNameParser` erkennt präzise Video-, HDR- und Audio-Codecs (u. a. *4K UHD*, *BluRay Remux*, *Dolby Vision*, *HDR10+*, *HEVC / x265*, *TrueHD Atmos 7.1*, *LPCM 5.1*, *DTS-HD MA 5.1*, *DDP 5.1*, *FLAC*, *Opus*).
+   - Verarbeitet ausschliesslich reine `magnet:?xt=urn:btih:…`-URIs.
+
+6. **Profil, Tagebuch, einheitliche Statistiken & Backup (`ProfileView`, `WatchedView`, `SettingsView`)**
+   - Zentralisierter **`LibraryStatsService`** als Single Source of Truth für identische Zahlen, Schauzeiten und Quoten in `Profil` und `Gesehen`.
+   - Optionales **`watchedDate: Date?`**: Undatierte `[x]`-Markdown-Importe landen sauber unter **Ohne Datum** / **No Date** und sind in der Detailansicht editier- oder löschbar.
+   - Reduziertes `Gesehen`-Tagebuch mit einzeiliger Zusammenfassung, Sortiermenü und 1-Zeilen-Notizvorschau.
+   - Vertikales **`Swift Charts`-Bewertungshistogramm** (`≤2`, `2.5–4`, `4.5–6`, `6.5–8`, `8.5–10`) in Cinema Yellow und `Alle` / `Gesehen`-Umschalter bei Lieblings-Genres.
+   - **Markdown-Checklisten-Import/-Export** (inkl. Film-Priorisierung & `Auto`/`Film`/`Serie`-Umschalter) sowie **JSON-Vollbackup** übersichtlich in den **Einstellungen**.
 
 ---
 
@@ -42,18 +42,20 @@ Native, ultraschnelle iOS-App im rahmenlosen **OLED-Dark-Design** (`#000000` / `
 
 ```text
 Filmliste/
-├── App/          # FilmlisteApp (@main SwiftData Container) & RootTabView (4 native Tabs)
-├── Models/       # Movie (@Model für Film & Serie), RatingFormatter, GenreCatalog, LibraryFilter, AppSettings
-├── SampleData/   # IndexedMediaDraft & Offline-Starterkatalog (Filme & Serien)
+├── App/          # FilmlisteApp (@main SwiftData Container) & RootTabView (Liquid Glass Tabs)
+├── Models/       # Movie, AppLocalization (DE/EN), RatingFormatter, GenreCatalog, LibraryFilter, AppSettings
+├── SampleData/   # IndexedMediaDraft, Migration & Offline-Starterkatalog (Filme & Serien)
 ├── Services/
-│   ├── TMDBService.swift               # Multi-Search, Weekly Trending, Film/TV-Details, CH Watch Providers, OMDb
+│   ├── TMDBService.swift               # Multi-Search, Trending, Film/TV-Details, CH Watch Providers, OMDb
+│   ├── LibraryStatsService.swift       # Zentrale Statistik- & Histogramm-Berechnung
+│   ├── PosterPaletteService.swift      # Poster-adaptive Hintergrundfarben
 │   ├── LibraryIndexer.swift            # Nicht-blockierende Hintergrund-Indexierung
-│   ├── ReleaseNameParser.swift         # Strukturierte Video-/Audio-/HDR-Badges & Qualitäts-Score
-│   ├── MagnetLinkProvider.swift        # Protokoll, Sortierung & Suchabfragen (Film & Serie)
+│   ├── ReleaseNameParser.swift         # Video-/Audio-/HDR-Codec-Parser & Qualitäts-Score
+│   ├── MagnetLinkProvider.swift        # Protokoll, Sortierung (0-Seeder-Penalty) & Suchabfragen
 │   ├── ConfigurableMagnetService.swift # Torznab XML & Custom JSON (strikt magnet:?xt=urn:btih:…)
 │   ├── BackupAndMarkdownService.swift  # Markdown-Checklisten-Parser/Exporter & JSON-Vollbackup
-│   └── ImageCacheService.swift         # 120fps NSCache + SHA-256 Disk-Cache
-├── Theme/        # AppTheme (OLED #000000 / #141416) & Haptics
+│   └── ImageCacheService.swift         # NSCache + SHA-256 Disk-Cache
+├── Theme/        # AppTheme (OLED #000000 / Cinema Yellow #F5C518), LiquidGlassModifiers & Haptics
 └── Views/        # Library, Search, Watched, Profile, Detail, Settings & Components
 ```
 
@@ -61,19 +63,18 @@ Filmliste/
 
 ## `.ipa` erstellen
 
-### Option A: Ad-Hoc / Sideloading `.ipa` (AltStore, SideStore, Feather, Sideloadly)
-Auf macOS mit Xcode 16+:
+### Option A: Automatischer Cloud-Build via GitHub Actions (Xcode 26)
+`.github/workflows/build-ipa.yml` kompiliert und paketiert `Filmliste.ipa` automatisch auf `macos-26` (Xcode 26) und veröffentlicht auf `main` das fertige Release unter `v2.0.<run_number>`.
+
+### Option B: Lokal auf macOS mit Xcode 26+
 ```bash
 chmod +x scripts/build_ipa.sh
 ./scripts/build_ipa.sh unsigned
-# Ergebnis: build/Filmliste.ipa
+# Ergebnis: build/Filmliste.ipa (für AltStore, SideStore, Feather, Sideloadly)
 ```
 
-### Option B: Signierte `.ipa` (Apple Developer Team-ID)
+### Option C: Signierte `.ipa` (Apple Developer Team-ID)
 ```bash
 ./scripts/build_ipa.sh signed DEINE_TEAM_ID
 # Ergebnis: build/Export/Filmliste.ipa
 ```
-
-### Option C: Automatischer Cloud-Build via GitHub Actions
-Bei jedem Push baut `.github/workflows/build-ipa.yml` auf `macos-15` automatisch das Release-Paket `Filmliste.ipa` und veröffentlicht es als Artifact sowie unter GitHub Releases.

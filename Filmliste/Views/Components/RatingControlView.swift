@@ -1,130 +1,47 @@
 import SwiftUI
 
+/// Tactile, proportional 10-star Cinema Yellow rating control supporting 0.5-star increments (0.5...10.0).
+/// Uses tap-to-rate (left half = .5, right half = full) and horizontal-dominant scrubbing so vertical scrolling never mutates a rating.
 struct RatingControlView: View {
     @Binding var rating: Double?
     var onChanged: ((Double?) -> Void)? = nil
 
-    private let steps: [Double] = stride(
-        from: RatingFormatter.range.lowerBound,
-        through: RatingFormatter.range.upperBound,
-        by: RatingFormatter.step
-    ).map { ($0 * 2).rounded() / 2 }
+    @State private var feedbackTick = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Top Row: Label + Live Readout + Reset
-            HStack(alignment: .firstTextBaseline) {
+            // Header Row: Title + Live Numeric Readout + Compact Controls
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Meine Bewertung")
-                        .font(.subheadline.weight(.semibold))
+                    Text(L10n.myRating)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
 
                     if let current = rating {
-                        HStack(spacing: 6) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(AppTheme.accent)
-                            Text(RatingFormatter.spacedOutOfTen(current))
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(RatingFormatter.value(current))
+                                .font(.system(size: 26, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(AppTheme.textPrimary)
+                                .foregroundStyle(AppTheme.warmGold)
                                 .contentTransition(.numericText())
+                            Text("/ 10")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textSecondary)
                         }
+                        .lineLimit(1)
                     } else {
-                        Text("Nicht bewertet")
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        Text(L10n.notRated)
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(AppTheme.textTertiary)
-                    }
-                }
-
-                Spacer(minLength: 12)
-
-                if rating != nil {
-                    Button {
-                        Haptics.light()
-                        withAnimation(.snappy(duration: 0.2)) {
-                            updateRating(nil)
-                        }
-                    } label: {
-                        Text("Zurücksetzen")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                AppTheme.surfaceElevated,
-                                in: Capsule(style: .continuous)
-                            )
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            // Interactive 19-Segment (1.0 ... 10.0 in 0.5 steps) Swipe & Tap Bar
-            GeometryReader { proxy in
-                let totalWidth = max(1, proxy.size.width)
-                let spacing: CGFloat = 3
-                let count = steps.count
-                let barWidth = max(4, (totalWidth - CGFloat(count - 1) * spacing) / CGFloat(count))
-
-                HStack(alignment: .bottom, spacing: spacing) {
-                    ForEach(Array(steps.enumerated()), id: \.offset) { index, value in
-                        let isFilled = (rating ?? 0) >= value - 0.01
-                        let isExact = rating != nil && abs((rating ?? 0) - value) < 0.01
-                        let heightFraction = 0.45 + 0.55 * (Double(index) / Double(max(1, count - 1)))
-
-                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                            .fill(segmentColor(isFilled: isFilled, isExact: isExact))
-                            .frame(width: barWidth, height: 34 * heightFraction)
-                            .frame(height: 36, alignment: .bottom)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                applySnapped(value)
-                            }
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { gesture in
-                            let clampedX = min(max(0, gesture.location.x), totalWidth - 0.01)
-                            let fraction = clampedX / totalWidth
-                            let index = min(count - 1, max(0, Int(fraction * CGFloat(count))))
-                            applySnapped(steps[index])
-                        }
-                )
-            }
-            .frame(height: 38)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Bewertungsregler")
-            .accessibilityValue(rating.map { RatingFormatter.spacedOutOfTen($0) } ?? "Nicht bewertet")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment:
-                    stepBy(0.5)
-                case .decrement:
-                    stepBy(-0.5)
-                @unknown default:
-                    break
-                }
-            }
 
-            // Scale Labels & Fine-Tune +/- 0.5 Buttons
-            HStack(spacing: 10) {
-                HStack(spacing: 12) {
-                    Text("1")
-                    Text("5")
-                    Text("10")
-                }
-                .font(.caption2.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(AppTheme.textTertiary)
+                Spacer(minLength: 8)
 
-                Spacer()
-
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button {
                         stepBy(-0.5)
                     } label: {
@@ -132,12 +49,9 @@ struct RatingControlView: View {
                             .font(.caption.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(canStepDown ? AppTheme.textPrimary : AppTheme.textTertiary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                AppTheme.surfaceElevated,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -151,17 +65,77 @@ struct RatingControlView: View {
                             .font(.caption.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(canStepUp ? AppTheme.textPrimary : AppTheme.textTertiary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                AppTheme.surfaceElevated,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canStepUp)
+
+                    if rating != nil {
+                        Button {
+                            feedbackTick += 1
+                            withAnimation(.snappy(duration: 0.18)) {
+                                updateRating(nil)
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.reset)
+                    }
+                }
+            }
+
+            // Proportional Single-Row 10-Star Selector (fits 375pt iPhone effortlessly)
+            GeometryReader { proxy in
+                let totalWidth = max(1, proxy.size.width)
+                let spacing: CGFloat = 4
+                let slotWidth = max(12, (totalWidth - spacing * 9.0) / 10.0)
+                let iconSize = min(24.0, max(13.0, slotWidth * 0.80))
+
+                HStack(spacing: spacing) {
+                    ForEach(1...10, id: \.self) { starIndex in
+                        Image(systemName: starSymbol(for: starIndex))
+                            .font(.system(size: iconSize, weight: .semibold))
+                            .foregroundStyle(starColor(for: starIndex))
+                            .frame(width: slotWidth, height: 34)
+                            .scaleEffect(isHighlightedStar(starIndex) ? 1.05 : 1.0)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .frame(width: totalWidth, height: 36, alignment: .center)
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .local) { location in
+                    let tapped = ratingForX(location.x, totalWidth: totalWidth)
+                    applySnapped(tapped)
+                }
+                .gesture(
+                    // Require horizontal dominance so vertical ScrollView drags never accidentally mutate a rating
+                    DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.1 else {
+                                return
+                            }
+                            let scrubbed = ratingForX(value.location.x, totalWidth: totalWidth)
+                            applySnapped(scrubbed)
+                        }
+                )
+            }
+            .frame(height: 36)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.ratingSliderA11y)
+            .accessibilityValue(rating.map { RatingFormatter.spacedOutOfTen($0) } ?? L10n.notRated)
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: stepBy(0.5)
+                case .decrement: stepBy(-0.5)
+                @unknown default: break
                 }
             }
         }
@@ -170,6 +144,7 @@ struct RatingControlView: View {
             AppTheme.surface,
             in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
         )
+        .sensoryFeedback(.selection, trigger: feedbackTick)
     }
 
     private var canStepDown: Bool {
@@ -182,14 +157,36 @@ struct RatingControlView: View {
         return rating < RatingFormatter.range.upperBound
     }
 
-    private func segmentColor(isFilled: Bool, isExact: Bool) -> Color {
-        if isExact {
-            return AppTheme.accent
-        } else if isFilled {
-            return AppTheme.accent.opacity(0.82)
+    private func starSymbol(for index: Int) -> String {
+        guard let current = rating else { return "star" }
+        let threshold = Double(index)
+        if current >= threshold - 0.01 {
+            return "star.fill"
+        } else if current >= threshold - 0.51 {
+            return "star.leadinghalf.filled"
         } else {
-            return AppTheme.surfaceTertiary
+            return "star"
         }
+    }
+
+    private func starColor(for index: Int) -> Color {
+        guard let current = rating else { return AppTheme.textTertiary.opacity(0.55) }
+        return current >= Double(index) - 0.51
+            ? AppTheme.warmGold
+            : AppTheme.textTertiary.opacity(0.50)
+    }
+
+    private func isHighlightedStar(_ index: Int) -> Bool {
+        guard let current = rating else { return false }
+        return abs(current.rounded(.up) - Double(index)) < 0.01
+    }
+
+    private func ratingForX(_ x: CGFloat, totalWidth: CGFloat) -> Double {
+        let clamped = min(max(0, x), totalWidth - 0.01)
+        let fraction = clamped / totalWidth
+        let rawHalfSteps = Int(floor(fraction * 20.0)) + 1 // 1...20
+        let value = Double(min(20, max(1, rawHalfSteps))) * 0.5
+        return RatingFormatter.snap(value)
     }
 
     private func stepBy(_ delta: Double) {
@@ -201,8 +198,8 @@ struct RatingControlView: View {
     private func applySnapped(_ newValue: Double) {
         let snapped = RatingFormatter.snap(newValue)
         if rating == nil || abs((rating ?? 0) - snapped) > 0.001 {
-            Haptics.selection()
-            withAnimation(.snappy(duration: 0.16)) {
+            feedbackTick += 1
+            withAnimation(.snappy(duration: 0.14)) {
                 updateRating(snapped)
             }
         }

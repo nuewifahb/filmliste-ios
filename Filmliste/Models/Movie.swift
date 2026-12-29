@@ -7,8 +7,8 @@ enum MediaType: String, Codable, CaseIterable, Identifiable, Sendable {
     case tv
 
     var id: String { rawValue }
-    var label: String { self == .movie ? "Film" : "Serie" }
-    var pluralLabel: String { self == .movie ? "Filme" : "Serien" }
+    @MainActor var localizedLabel: String { self == .movie ? L10n.movie : L10n.seriesSingular }
+    @MainActor var localizedPluralLabel: String { self == .movie ? L10n.moviesWord : L10n.seriesPlural }
     var symbol: String { self == .movie ? "film" : "tv" }
 }
 
@@ -54,7 +54,6 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
     var sizeFormatted: String
     var seeders: Int?
     var sourceName: String
-    // v2 (optional for backwards-compatible decoding)
     var peers: Int?
     var sizeBytes: Int64?
     var addedManually: Bool?
@@ -87,7 +86,6 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
         magnetURI.lowercased().hasPrefix("magnet:?")
     }
 
-    /// Lowercased BitTorrent info hash extracted from the magnet URI (used for de-duplication).
     var infoHash: String? {
         let lower = magnetURI.lowercased()
         guard let range = lower.range(of: "urn:btih:") else { return nil }
@@ -96,7 +94,6 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
         return hash.isEmpty ? nil : String(hash)
     }
 
-    /// Size in bytes – explicit value or parsed from the formatted label.
     var resolvedSizeBytes: Int64 {
         if let sizeBytes, sizeBytes > 0 { return sizeBytes }
         return MagnetURIBuilder.parseSize(sizeFormatted)
@@ -114,7 +111,7 @@ struct SeasonInfo: Codable, Hashable, Sendable, Identifiable {
 }
 
 // MARK: - SwiftData Persistent Entity (Movies & Series)
-/// The class keeps its original name `Movie` so existing stores migrate automatically (lightweight migration).
+/// Keeps original class name `Movie` for automatic lightweight migration across app updates.
 @Model
 final class Movie {
     @Attribute(.unique) var id: UUID
@@ -131,7 +128,7 @@ final class Movie {
     var backdropURL: String
     var director: String
 
-    /// IMDb 0.0 - 10.0 score (exact via OMDb, otherwise TMDB estimate – see `imdbIsEstimated`)
+    /// Verified IMDb 0.0 - 10.0 score (ONLY genuine OMDb/IMDb scores when `imdbIsEstimated == false`).
     var imdbRating: Double?
     /// TMDB percentage 0 - 100
     var tmdbRatingPercent: Int?
@@ -139,9 +136,10 @@ final class Movie {
     // User List & Tracking State
     var isWatchlist: Bool
     var isWatched: Bool
+    /// Strictly optional so imported `[x]` entries without dates stay undated (`nil`).
     var watchedDate: Date?
     var isRewatch: Bool
-    /// Personal rating 1.0 - 10.0 in 0.5 steps
+    /// Personal rating 0.5 - 10.0 in 0.5 steps
     var userRating: Double?
     var userComment: String
     var isFavorite: Bool
@@ -157,11 +155,14 @@ final class Movie {
     var streamingProvidersData: Data
     var magnetLinksData: Data
 
-    // MARK: v2 attributes (defaults enable automatic lightweight migration)
+    // MARK: v2 / v3 attributes (defaults enable automatic lightweight migration)
     var mediaTypeRaw: String = "movie"
     /// 1 = legacy 5-star scale, 2 = 1–10 scale
-    var ratingScaleVersion: Int = 1
+    var ratingScaleVersion: Int = 2
+    /// Legacy flag from v2 when TMDB vote_average was stored in `imdbRating`.
     var imdbIsEstimated: Bool = false
+    /// Dedicated TMDB 0.0 - 10.0 score (kept strictly separate from genuine IMDb scores).
+    var tmdbRating: Double? = nil
     var endYear: Int? = nil
     var numberOfSeasons: Int = 0
     var numberOfEpisodes: Int = 0
@@ -192,6 +193,7 @@ final class Movie {
         director: String = "",
         imdbRating: Double? = nil,
         imdbIsEstimated: Bool = false,
+        tmdbRating: Double? = nil,
         tmdbRatingPercent: Int? = nil,
         genres: [String] = [],
         cast: [String] = [],
@@ -217,10 +219,12 @@ final class Movie {
         self.backdropURL = backdropURL
         self.director = director
         self.imdbRating = imdbRating
+        self.tmdbRating = tmdbRating
         self.tmdbRatingPercent = tmdbRatingPercent
         self.isWatchlist = isWatchlist
         self.isWatched = isWatched
-        self.watchedDate = isWatched ? (watchedDate ?? .now) : watchedDate
+        // Do NOT fabricate a watchedDate when caller explicitly passes nil (e.g. undated Markdown imports)
+        self.watchedDate = watchedDate
         self.isRewatch = false
         self.userRating = userRating.map { RatingFormatter.snap($0) }
         self.userComment = userComment
@@ -228,7 +232,12 @@ final class Movie {
         self.addedAt = addedAt
 
         let validMagnets = magnetLinks.filter { $0.isValidMagnet }
-        let normalizedGenres = GenreCatalog.normalize(genres)
+        let normalizedGenres = GenreCatalog.disambiguateCompositeGenres(
+            genres,
+            title: title,
+            originalTitle: originalTitle.isEmpty ? title : originalTitle,
+            overview: overview
+        )
         let streamingNames = Movie.uniqueStreamingNames(streamingProviders)
 
         self.hasStreaming = !streamingNames.isEmpty
@@ -290,13 +299,38 @@ extension Movie {
 
     var isSeries: Bool { mediaType == .tv }
 
+    /// Genuine verified IMDb score only — never returns a disguised TMDB vote_average.
+    var verifiedIMDbRating: Double? {
+        guard !imdbIsEstimated, let score = imdbRating, score > 0 else { return nil }
+        return score
+    }
+
+    /// Honest TMDB 0.0–10.0 score (falls back to legacy estimated field or percentage).
+    var displayTMDBRating: Double? {
+        if let tmdbRating, tmdbRating > 0 {
+            return (tmdbRating * 10.0).rounded() / 10.0
+        }
+        if imdbIsEstimated, let legacyEst = imdbRating, legacyEst > 0 {
+            return (legacyEst * 10.0).rounded() / 10.0
+        }
+        if let pct = tmdbRatingPercent, pct > 0 {
+            return (Double(pct) / 10.0 * 10.0).rounded() / 10.0
+        }
+        return nil
+    }
+
     var genres: [String] {
         get {
             if !genreKey.isEmpty { return Movie.splitKey(genreKey) }
             return (try? JSONDecoder().decode([String].self, from: genresData)) ?? []
         }
         set {
-            let normalized = GenreCatalog.normalize(newValue)
+            let normalized = GenreCatalog.disambiguateCompositeGenres(
+                newValue,
+                title: title,
+                originalTitle: originalTitle,
+                overview: overview
+            )
             genresData = (try? JSONEncoder().encode(normalized)) ?? Data()
             genreKey = Movie.makeKey(normalized)
         }
@@ -341,13 +375,7 @@ extension Movie {
         }
     }
 
-    /// Streaming (flatrate) provider names – cheap, no JSON decoding.
     var streamingNames: [String] { Movie.splitKey(providerKey) }
-
-    var primaryGenre: String {
-        if let first = genres.first { return first }
-        return mediaType.label
-    }
 
     var yearText: String {
         guard releaseYear > 0 else { return "" }
@@ -355,54 +383,37 @@ extension Movie {
         if let endYear, endYear > 0 {
             return endYear == releaseYear ? "\(releaseYear)" : "\(releaseYear)–\(endYear)"
         }
-        return seriesStatus == "Laufend" ? "\(releaseYear)–" : "\(releaseYear)"
+        return seriesStatus == "Laufend" || seriesStatus == "Returning Series"
+            ? "\(releaseYear)–"
+            : "\(releaseYear)"
     }
 
+    @MainActor
     var formattedRuntime: String {
         guard runtimeMinutes > 0 else { return "" }
-        if isSeries { return "Ø \(runtimeMinutes) Min." }
-        return Movie.formatMinutes(runtimeMinutes)
+        if isSeries { return L10n.episodeRuntime(minutes: runtimeMinutes) }
+        return L10n.runtime(minutes: runtimeMinutes)
     }
 
-    static func formatMinutes(_ minutes: Int) -> String {
-        let hours = minutes / 60
-        let mins = minutes % 60
-        if hours > 0 && mins > 0 { return "\(hours) Std. \(mins) Min." }
-        if hours > 0 { return "\(hours) Std." }
-        return "\(mins) Min."
-    }
-
+    @MainActor
     var seriesSummary: String {
         var parts: [String] = []
         if numberOfSeasons > 0 {
-            parts.append(numberOfSeasons == 1 ? "1 Staffel" : "\(numberOfSeasons) Staffeln")
+            parts.append(L10n.seasons(numberOfSeasons))
         }
         if numberOfEpisodes > 0 {
-            parts.append(numberOfEpisodes == 1 ? "1 Episode" : "\(numberOfEpisodes) Episoden")
+            parts.append(L10n.episodes(numberOfEpisodes))
         }
         return parts.joined(separator: " • ")
     }
 
-    /// Movies: runtime. Series: runtime × episodes (used for sorting).
     var totalRuntimeMinutes: Int {
         guard isSeries else { return runtimeMinutes }
-        return runtimeMinutes * max(numberOfEpisodes, 1)
-    }
-
-    /// Minutes actually watched (for profile statistics).
-    var watchedMinutes: Int {
-        if !isSeries { return isWatched ? runtimeMinutes : 0 }
+        let regularEpisodes = max(numberOfEpisodes, seasons.filter { $0.number > 0 }.reduce(0) { $0 + $1.episodeCount }, 1)
         let perEpisode = runtimeMinutes > 0 ? runtimeMinutes : 45
-        if isWatched {
-            return perEpisode * max(numberOfEpisodes, 1)
-        }
-        let watched = watchedSeasons
-        guard !watched.isEmpty else { return 0 }
-        let episodes = seasons.filter { watched.contains($0.number) }.reduce(0) { $0 + $1.episodeCount }
-        return perEpisode * episodes
+        return perEpisode * regularEpisodes
     }
 
-    /// 0...1 progress through regular seasons.
     var seasonProgress: Double {
         let regular = seasons.filter { $0.number > 0 }
         guard !regular.isEmpty else { return isWatched ? 1 : 0 }

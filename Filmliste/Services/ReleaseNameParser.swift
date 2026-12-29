@@ -232,74 +232,75 @@ public enum ReleaseNameParser {
 
         let has71 = matchesRegex(#"(?:^|[^0-9])7[. ]1(?:[^0-9]|$)"#, in: lower)
         let has51 = matchesRegex(#"(?:^|[^0-9])5[. ]1(?:[^0-9]|$)"#, in: lower)
+        let has20 = matchesRegex(#"(?:^|[^0-9])2[. ]0(?:[^0-9]|$)"#, in: lower)
+        let channelSuffix: String? = has71 ? "7.1" : (has51 ? "5.1" : (has20 ? "2.0" : nil))
 
         let hasAtmos = tokens.contains("atmos")
         let hasTrueHD = tokens.contains("truehd") || matchesRegex(#"\btrue[-. ]?hd\b"#, in: lower)
         let hasDTSHDMA = matchesRegex(#"\bdts[-. ]?hd(?:[-. ]?ma)?\b"#, in: lower) || tokens.contains("dtshd")
         let hasDTSX = matchesRegex(#"\bdts[-. ]?x\b"#, in: lower)
+        let hasLPCM = tokens.contains("lpcm") || tokens.contains("pcm") || matchesRegex(#"\bl?pcm(?:\s|\.|-)?\d"#, in: lower)
         let hasDDP = tokens.contains("ddp") || tokens.contains("eac3") || tokens.contains("dd+")
-            || matchesRegex(#"\b(ddp5|eac-?3|dd\+)"#, in: lower)
-        let hasAC3 = tokens.contains("ac3") || tokens.contains("dd") || matchesRegex(#"\bdd5[. ]?1\b"#, in: lower)
+            || matchesRegex(#"\b(ddp\d|eac-?3|dd\+)"#, in: lower)
+        let hasAC3 = tokens.contains("ac3") || tokens.contains("dd") || matchesRegex(#"\bdd\s*[52][. ]?[10]\b"#, in: lower)
         let hasDTS = tokens.contains("dts") && !hasDTSHDMA && !hasDTSX
         let hasFLAC = tokens.contains("flac")
-        let hasAAC = tokens.contains("aac") || matchesRegex(#"\baac2[. ]?0\b"#, in: lower)
+        let hasAAC = tokens.contains("aac") || matchesRegex(#"\baac\s*[25][. ]?[01]\b"#, in: lower)
+        let hasOpus = tokens.contains("opus")
 
         var channelConsumed = false
+        func attachChannel(to codec: String) -> String {
+            if !channelConsumed, let ch = channelSuffix {
+                channelConsumed = true
+                return "\(codec) \(ch)"
+            }
+            return codec
+        }
 
         if hasTrueHD && hasAtmos {
-            if has71 {
-                result.append("TrueHD Atmos 7.1")
-                channelConsumed = true
-            } else {
-                result.append("TrueHD")
-                result.append("Atmos")
-            }
+            result.append(attachChannel(to: "TrueHD Atmos"))
         } else {
             if hasTrueHD {
-                if has71 {
-                    result.append("TrueHD 7.1")
-                    channelConsumed = true
-                } else {
-                    result.append("TrueHD")
-                }
+                result.append(attachChannel(to: "TrueHD"))
             }
-            if hasAtmos {
+            if hasAtmos && !hasDDP {
                 result.append("Atmos")
             }
         }
 
         if hasDTSX {
-            result.append("DTS:X")
+            result.append(attachChannel(to: "DTS:X"))
         } else if hasDTSHDMA {
-            result.append("DTS-HD MA")
+            result.append(attachChannel(to: "DTS-HD MA"))
         } else if hasDTS {
-            result.append("DTS")
+            result.append(attachChannel(to: "DTS"))
         }
 
-        if hasDDP {
-            if has51 && !channelConsumed {
-                result.append("DDP 5.1")
-                channelConsumed = true
-            } else {
-                result.append("EAC3")
-            }
+        if hasLPCM {
+            result.append(attachChannel(to: "LPCM"))
+        }
+
+        if hasDDP && hasAtmos {
+            result.append(attachChannel(to: "DDP Atmos"))
+        } else if hasDDP {
+            result.append(attachChannel(to: "DDP"))
         } else if hasAC3 {
-            result.append("AC3")
+            result.append(attachChannel(to: "AC3"))
         }
 
         if hasFLAC {
-            result.append("FLAC")
+            result.append(attachChannel(to: "FLAC"))
+        }
+        if hasOpus {
+            result.append(attachChannel(to: "Opus"))
         }
         if hasAAC {
-            result.append("AAC")
+            result.append(attachChannel(to: "AAC"))
         }
 
-        if !channelConsumed {
-            if has71 {
-                result.append("7.1")
-            } else if has51 {
-                result.append("5.1")
-            }
+        // Only emit bare channel tag when NO codec matched at all
+        if !channelConsumed, result.isEmpty, let ch = channelSuffix {
+            result.append(ch)
         }
 
         return result
@@ -454,7 +455,7 @@ public enum ReleaseNameParser {
         if audioJoined.contains("TrueHD Atmos") {
             score += 45
         } else {
-            if audioJoined.contains("TrueHD") || audioJoined.contains("DTS-HD MA") || audioJoined.contains("DTS:X") {
+            if audioJoined.contains("TrueHD") || audioJoined.contains("DTS-HD MA") || audioJoined.contains("DTS:X") || audioJoined.contains("LPCM") {
                 score += 32
             }
             if audioJoined.contains("Atmos") {

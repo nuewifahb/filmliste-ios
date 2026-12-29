@@ -11,6 +11,8 @@ struct LibraryView: View {
     @AppStorage(AppSettings.StorageKeys.librarySort)
     private var sortRaw: String = LibrarySort.recentlyAdded.rawValue
 
+    @Namespace private var zoomNamespace
+
     @State private var searchQuery: String = ""
     @State private var selectedStatus: LibraryStatus = .all
     @State private var filterState = LibraryFilterState()
@@ -23,6 +25,10 @@ struct LibraryView: View {
 
     private var currentSort: LibrarySort {
         LibrarySort(rawValue: sortRaw) ?? .recentlyAdded
+    }
+
+    private var isSortCustom: Bool {
+        currentSort != .recentlyAdded
     }
 
     private var filteredItems: [Movie] {
@@ -60,15 +66,15 @@ struct LibraryView: View {
                 }
             }
             .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle("Bibliothek")
+            .navigationTitle(L10n.tabLibrary)
             .searchable(
                 text: $searchQuery,
                 placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "Bibliothek durchsuchen"
+                prompt: L10n.librarySearchPrompt
             )
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    // 1) View Mode Toggle (Grid / List)
+                // Separate ToolbarItems so iOS 26 styles all 3 controls identically with native Liquid Glass
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.selection()
                         let next: LibraryViewMode = viewMode == .grid ? .list : .grid
@@ -77,61 +83,50 @@ struct LibraryView: View {
                         }
                     } label: {
                         Image(systemName: viewMode == .grid ? LibraryViewMode.list.symbol : LibraryViewMode.grid.symbol)
-                            .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(AppTheme.textPrimary)
                     }
-                    .accessibilityLabel(viewMode == .grid ? "Zur Listenansicht wechseln" : "Zur Rasteransicht wechseln")
+                    .accessibilityLabel(viewMode == .grid ? L10n.switchToList : L10n.switchToGrid)
+                }
 
-                    // 2) Filter & Sort Control Group
-                    HStack(spacing: 14) {
-                        Menu {
-                            Picker("Sortierung", selection: $sortRaw) {
-                                ForEach(LibrarySort.allCases) { option in
-                                    Label(option.label, systemImage: option.symbol)
-                                        .tag(option.rawValue)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(AppTheme.textPrimary)
-                        }
-                        .accessibilityLabel("Sortieren")
-
-                        Button {
-                            Haptics.light()
-                            isShowingFilterSheet = true
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: filterState.isActive
-                                      ? "line.3.horizontal.decrease.circle.fill"
-                                      : "line.3.horizontal.decrease.circle")
-                                    .font(.system(size: 17, weight: .medium))
-                                    .foregroundStyle(filterState.isActive ? AppTheme.accent : AppTheme.textPrimary)
-
-                                if filterState.activeCount > 0 {
-                                    Text("\(filterState.activeCount)")
-                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color.black)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background(AppTheme.accent, in: Capsule())
-                                        .offset(x: 6, y: -5)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker(L10n.sorting, selection: $sortRaw) {
+                            ForEach(LibrarySort.allCases) { option in
+                                Label(option.localizedTitle, systemImage: option.symbol)
+                                    .tag(option.rawValue)
                             }
                         }
-                        .accessibilityLabel(filterState.isActive ? "Filter (\(filterState.activeCount) aktiv)" : "Filter öffnen")
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundStyle(isSortCustom ? AppTheme.accent : AppTheme.textPrimary)
                     }
+                    .accessibilityLabel(L10n.sort)
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.light()
+                        isShowingFilterSheet = true
+                    } label: {
+                        Image(
+                            systemName: filterState.isActive
+                                ? "line.3.horizontal.decrease.circle.fill"
+                                : "line.3.horizontal.decrease"
+                        )
+                        .foregroundStyle(filterState.isActive ? AppTheme.accent : AppTheme.textPrimary)
+                    }
+                    .accessibilityLabel(
+                        filterState.isActive
+                            ? "\(L10n.filter) (\(filterState.activeCount))"
+                            : L10n.filter
+                    )
                 }
             }
             .sheet(isPresented: $isShowingFilterSheet) {
                 LibraryFilterSheet(filterState: $filterState, libraryItems: allItems)
             }
             .confirmationDialog(
-                "Eintrag löschen?",
+                L10n.deleteEntryTitle,
                 isPresented: Binding(
                     get: { itemToDelete != nil },
                     set: { if !$0 { itemToDelete = nil } }
@@ -139,76 +134,73 @@ struct LibraryView: View {
                 titleVisibility: .visible
             ) {
                 if let target = itemToDelete {
-                    Button("«\(target.title)» löschen", role: .destructive) {
+                    Button(L10n.deleteEntryAction(target.title), role: .destructive) {
                         deleteItem(target)
                         itemToDelete = nil
                     }
                 }
-                Button("Abbrechen", role: .cancel) {
+                Button(L10n.cancel, role: .cancel) {
                     itemToDelete = nil
                 }
             } message: {
-                Text("Dieser Eintrag wird dauerhaft aus deiner Bibliothek entfernt.")
+                Text(L10n.deleteEntryMessage)
             }
         }
     }
 
-    // MARK: - Quick Status Bar
+    // MARK: - Floating Liquid Glass Status Bar
     private var statusPillsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(LibraryStatus.allCases) { status in
-                    let isSelected = selectedStatus == status
-                    Button {
-                        Haptics.selection()
-                        withAnimation(.snappy(duration: 0.2)) {
-                            selectedStatus = status
+            GlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(LibraryStatus.allCases) { status in
+                        let isSelected = selectedStatus == status
+                        Button {
+                            Haptics.selection()
+                            withAnimation(.snappy(duration: 0.2)) {
+                                selectedStatus = status
+                            }
+                        } label: {
+                            Text(status.localizedTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .floatingGlassCapsule(isSelected: isSelected, interactive: true)
                         }
-                    } label: {
-                        Text(status.rawValue)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7.5)
-                            .background(
-                                isSelected ? Color.white : AppTheme.surfaceElevated,
-                                in: Capsule(style: .continuous)
-                            )
+                        .buttonStyle(.plain)
+                    }
+
+                    if filterState.isActive {
+                        Button {
+                            Haptics.light()
+                            withAnimation(.snappy(duration: 0.2)) {
+                                filterState.reset()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("\(L10n.filter) (\(filterState.activeCount))")
+                                    .font(.caption.weight(.bold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if filterState.isActive {
-                    Button {
-                        Haptics.light()
-                        withAnimation(.snappy(duration: 0.2)) {
-                            filterState.reset()
+                            .floatingGlassCapsule(isSelected: false, interactive: true)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Filter zurücksetzen")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(AppTheme.accent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7.5)
-                        .background(
-                            AppTheme.surfaceElevated,
-                            in: Capsule(style: .continuous)
-                        )
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }
+        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
     // MARK: - 2-Column Grid Mode
@@ -223,10 +215,16 @@ struct LibraryView: View {
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 20) {
                         ForEach(filteredItems) { item in
+                            let transitionID = "lib-grid-\(item.id.uuidString)"
                             NavigationLink {
-                                MediaDetailView(movie: item)
+                                MediaDetailView(
+                                    movie: item,
+                                    zoomSourceID: transitionID,
+                                    zoomNamespace: zoomNamespace
+                                )
                             } label: {
                                 LibraryGridTileView(item: item)
+                                    .matchedTransitionSource(id: transitionID, in: zoomNamespace)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -235,7 +233,7 @@ struct LibraryView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 28)
                 }
             }
         }
@@ -262,15 +260,21 @@ struct LibraryView: View {
             } else {
                 Section {
                     ForEach(filteredItems) { item in
+                        let transitionID = "lib-list-\(item.id.uuidString)"
                         ZStack {
                             NavigationLink {
-                                MediaDetailView(movie: item)
+                                MediaDetailView(
+                                    movie: item,
+                                    zoomSourceID: transitionID,
+                                    zoomNamespace: zoomNamespace
+                                )
                             } label: {
                                 EmptyView()
                             }
                             .opacity(0)
 
                             LibraryListRowView(item: item)
+                                .matchedTransitionSource(id: transitionID, in: zoomNamespace)
                         }
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowBackground(AppTheme.background)
@@ -280,7 +284,7 @@ struct LibraryView: View {
                                 toggleWatched(item)
                             } label: {
                                 Label(
-                                    item.isWatched ? "Watchlist" : "Gesehen",
+                                    item.isWatched ? L10n.watchlist : L10n.watched,
                                     systemImage: item.isWatched ? "bookmark.fill" : "checkmark.circle.fill"
                                 )
                             }
@@ -290,7 +294,7 @@ struct LibraryView: View {
                                 toggleFavorite(item)
                             } label: {
                                 Label(
-                                    "Favorit",
+                                    L10n.favorite,
                                     systemImage: item.isFavorite ? "heart.slash.fill" : "heart.fill"
                                 )
                             }
@@ -300,7 +304,7 @@ struct LibraryView: View {
                             Button(role: .destructive) {
                                 itemToDelete = item
                             } label: {
-                                Label("Löschen", systemImage: "trash")
+                                Label(L10n.delete, systemImage: "trash")
                             }
                         }
                         .contextMenu {
@@ -321,7 +325,7 @@ struct LibraryView: View {
             toggleWatched(item)
         } label: {
             Label(
-                item.isWatched ? "Auf Watchlist setzen" : "Als gesehen markieren",
+                item.isWatched ? L10n.moveToWatchlist : L10n.markWatched,
                 systemImage: item.isWatched ? "bookmark" : "checkmark.circle"
             )
         }
@@ -330,7 +334,7 @@ struct LibraryView: View {
             toggleFavorite(item)
         } label: {
             Label(
-                item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen",
+                item.isFavorite ? L10n.removeFromFavorites : L10n.addToFavorites,
                 systemImage: item.isFavorite ? "heart.slash" : "heart"
             )
         }
@@ -340,7 +344,7 @@ struct LibraryView: View {
                 await LibraryIndexer.shared.refreshMetadata(for: item, includeMagnets: true, in: modelContext)
             }
         } label: {
-            Label("Metadaten aktualisieren", systemImage: "arrow.clockwise")
+            Label(L10n.refreshMetadata, systemImage: "arrow.clockwise")
         }
 
         Divider()
@@ -348,7 +352,7 @@ struct LibraryView: View {
         Button(role: .destructive) {
             itemToDelete = item
         } label: {
-            Label("Löschen", systemImage: "trash")
+            Label(L10n.delete, systemImage: "trash")
         }
     }
 
@@ -358,11 +362,11 @@ struct LibraryView: View {
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(AppTheme.textTertiary)
 
-            Text(emptyTitle)
+            Text(allItems.isEmpty ? L10n.emptyLibraryTitle : L10n.noMatches)
                 .font(.headline)
                 .foregroundStyle(AppTheme.textPrimary)
 
-            Text(emptyMessage)
+            Text(allItems.isEmpty ? L10n.emptyLibraryMessage : L10n.emptyFilterMessage)
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -377,12 +381,12 @@ struct LibraryView: View {
                         searchQuery = ""
                     }
                 } label: {
-                    Text("Alle Filter zurücksetzen")
+                    Text(L10n.resetAllFilters)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.black)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .background(Color.white, in: Capsule(style: .continuous))
+                        .background(AppTheme.accent, in: Capsule(style: .continuous))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -393,29 +397,12 @@ struct LibraryView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var emptyTitle: String {
-        if allItems.isEmpty {
-            return "Deine Bibliothek ist leer"
-        }
-        return "Keine Treffer"
-    }
-
-    private var emptyMessage: String {
-        if allItems.isEmpty {
-            return "Wechsle zum Tab «Suche», um Filme und Serien mit einem Tippen hinzuzufügen."
-        }
-        return "Passe deine Suche oder die ausgewählten Filter an."
-    }
-
     // MARK: - Mutations
     private func toggleWatched(_ item: Movie) {
         Haptics.medium()
         withAnimation(.snappy(duration: 0.2)) {
             item.isWatched.toggle()
             if item.isWatched {
-                if item.watchedDate == nil {
-                    item.watchedDate = .now
-                }
                 item.isWatchlist = false
             } else {
                 item.isWatchlist = true

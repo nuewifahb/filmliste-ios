@@ -3,9 +3,9 @@ import SwiftUI
 
 enum AppTab: Int, Hashable {
     case library = 0
-    case search = 1
-    case watched = 2
-    case profile = 3
+    case watched = 1
+    case profile = 2
+    case search = 3
 }
 
 struct RootTabView: View {
@@ -13,32 +13,28 @@ struct RootTabView: View {
     @State private var selectedTab: AppTab = .library
 
     var body: some View {
+        let settings = AppSettings.shared
+
         TabView(selection: $selectedTab) {
-            LibraryView()
-                .tabItem {
-                    Label("Bibliothek", systemImage: "square.grid.2x2")
-                }
-                .tag(AppTab.library)
+            Tab(L10n.tabLibrary, systemImage: "square.grid.2x2", value: AppTab.library) {
+                LibraryView()
+            }
 
-            SearchView()
-                .tabItem {
-                    Label("Suche", systemImage: "magnifyingglass")
-                }
-                .tag(AppTab.search)
+            Tab(L10n.tabWatched, systemImage: "checkmark.circle", value: AppTab.watched) {
+                WatchedView()
+            }
 
-            WatchedView()
-                .tabItem {
-                    Label("Gesehen", systemImage: "checkmark.circle")
-                }
-                .tag(AppTab.watched)
+            Tab(L10n.tabProfile, systemImage: "person.crop.circle", value: AppTab.profile) {
+                ProfileView()
+            }
 
-            ProfileView()
-                .tabItem {
-                    Label("Profil", systemImage: "person.crop.circle")
-                }
-                .tag(AppTab.profile)
+            Tab(L10n.tabSearch, systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                SearchView()
+            }
         }
+        .applyTabBarMinimizeOnScroll()
         .tint(AppTheme.accent)
+        .environment(\.locale, settings.appLanguage.locale)
         .task {
             SampleMovies.migrateLegacyRatingsIfNeeded(context: modelContext)
             SampleMovies.seedIfNeeded(context: modelContext, settings: AppSettings.shared)

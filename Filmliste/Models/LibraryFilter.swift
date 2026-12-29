@@ -5,7 +5,7 @@ enum LibraryViewMode: String, CaseIterable, Identifiable {
     case list
 
     var id: String { rawValue }
-    var label: String { self == .grid ? "Raster" : "Liste" }
+    @MainActor var localizedTitle: String { self == .grid ? L10n.viewGrid : L10n.viewList }
     var symbol: String { self == .grid ? "square.grid.2x2" : "list.bullet" }
 }
 
@@ -16,6 +16,16 @@ enum LibraryStatus: String, CaseIterable, Identifiable {
     case favorites = "Favoriten"
 
     var id: String { rawValue }
+
+    @MainActor
+    var localizedTitle: String {
+        switch self {
+        case .all: return L10n.all
+        case .watchlist: return L10n.watchlist
+        case .watched: return L10n.watched
+        case .favorites: return L10n.favorites
+        }
+    }
 
     func matches(_ item: Movie) -> Bool {
         switch self {
@@ -34,11 +44,49 @@ enum MediaTypeFilter: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
 
+    @MainActor
+    var localizedTitle: String {
+        switch self {
+        case .all: return L10n.all
+        case .movies: return L10n.moviesWord
+        case .series: return L10n.seriesPlural
+        }
+    }
+
     func matches(_ type: MediaType) -> Bool {
         switch self {
         case .all: return true
         case .movies: return type == .movie
         case .series: return type == .tv
+        }
+    }
+}
+
+enum WatchedSort: String, CaseIterable, Identifiable {
+    case date
+    case myRating
+    case imdb
+    case title
+
+    var id: String { rawValue }
+
+    @MainActor
+    var localizedTitle: String {
+        let isEN = AppSettings.shared.appLanguage == .en
+        switch self {
+        case .date: return isEN ? "Date" : "Datum"
+        case .myRating: return isEN ? "My Rating" : "Eigene Bewertung"
+        case .imdb: return "IMDb"
+        case .title: return isEN ? "Title" : "Titel"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .date: return "calendar"
+        case .myRating: return "star.fill"
+        case .imdb: return "star.circle"
+        case .title: return "textformat"
         }
     }
 }
@@ -54,15 +102,17 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var label: String {
+    @MainActor
+    var localizedTitle: String {
+        let isEN = AppSettings.shared.appLanguage == .en
         switch self {
-        case .recentlyAdded: return "Zuletzt hinzugefügt"
-        case .imdb: return "IMDb-Bewertung"
-        case .myRating: return "Meine Bewertung"
-        case .yearNewest: return "Neueste zuerst"
-        case .yearOldest: return "Älteste zuerst"
-        case .title: return "Titel (A–Z)"
-        case .runtime: return "Laufzeit"
+        case .recentlyAdded: return isEN ? "Recently Added" : "Zuletzt hinzugefügt"
+        case .imdb: return isEN ? "IMDb / TMDB Score" : "IMDb / TMDB"
+        case .myRating: return isEN ? "My Rating" : "Meine Bewertung"
+        case .yearNewest: return isEN ? "Newest First" : "Neueste zuerst"
+        case .yearOldest: return isEN ? "Oldest First" : "Älteste zuerst"
+        case .title: return isEN ? "Title (A–Z)" : "Titel (A–Z)"
+        case .runtime: return isEN ? "Runtime" : "Laufzeit"
         }
     }
 
@@ -70,7 +120,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         switch self {
         case .recentlyAdded: return "clock"
         case .imdb: return "star.circle"
-        case .myRating: return "person.crop.circle.badge.checkmark"
+        case .myRating: return "star.fill"
         case .yearNewest: return "calendar.badge.plus"
         case .yearOldest: return "calendar"
         case .title: return "textformat"
@@ -84,7 +134,9 @@ enum LibrarySort: String, CaseIterable, Identifiable {
             return items.sorted { $0.addedAt > $1.addedAt }
         case .imdb:
             return items.sorted { lhs, rhs in
-                Self.optionalDescending(lhs.imdbRating, rhs.imdbRating) ?? (lhs.addedAt > rhs.addedAt)
+                let l = lhs.verifiedIMDbRating ?? lhs.displayTMDBRating
+                let r = rhs.verifiedIMDbRating ?? rhs.displayTMDBRating
+                return Self.optionalDescending(l, r) ?? (lhs.addedAt > rhs.addedAt)
             }
         case .myRating:
             return items.sorted { lhs, rhs in
@@ -155,7 +207,22 @@ struct LibraryFilterState: Equatable {
         }
         if !genres.isEmpty {
             let key = item.genreKey
-            guard genres.contains(where: { key.contains("|\($0)|") }) else { return false }
+            let matched = genres.contains { selected in
+                if key.contains("|\(selected)|") {
+                    return true
+                }
+                // Match composite TV genres cleanly
+                if (selected == "Sci-Fi" || selected == "Fantasy")
+                    && key.contains("|\(GenreCatalog.sciFiFantasyComposite)|") {
+                    return true
+                }
+                if (selected == "Action" || selected == "Abenteuer")
+                    && key.contains("|\(GenreCatalog.actionAdventureComposite)|") {
+                    return true
+                }
+                return false
+            }
+            guard matched else { return false }
         }
         return true
     }

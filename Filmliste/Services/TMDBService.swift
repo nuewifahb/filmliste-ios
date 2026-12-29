@@ -10,6 +10,8 @@ struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
     var posterURL: String
     var backdropURL: String
     var voteAverage: Double
+    var voteCount: Int
+    var popularity: Double
     var overview: String
     var genreNames: [String]
 
@@ -26,6 +28,8 @@ struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
         posterURL: String = "",
         backdropURL: String = "",
         voteAverage: Double = 0.0,
+        voteCount: Int = 0,
+        popularity: Double = 0.0,
         overview: String = "",
         genreNames: [String] = []
     ) {
@@ -36,19 +40,25 @@ struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
         self.releaseYear = releaseYear
         self.posterURL = posterURL
         self.backdropURL = backdropURL
-        self.voteAverage = voteAverage
+        self.voteAverage = voteCount > 0 ? voteAverage : 0.0
+        self.voteCount = voteCount
+        self.popularity = popularity
         self.overview = overview
-        self.genreNames = GenreCatalog.normalize(genreNames)
+        self.genreNames = GenreCatalog.disambiguateCompositeGenres(
+            genreNames,
+            title: title,
+            originalTitle: originalTitle.isEmpty ? title : originalTitle,
+            overview: overview
+        )
     }
 
     /// Minimal draft allowing Detail View or Quick-Add to render immediately before full indexing finishes.
+    /// Strictly honest: NEVER puts TMDB `voteAverage` into `imdbRating`.
     func toMinimalDraft() -> IndexedMediaDraft {
-        let estimatedIMDb: Double? = voteAverage > 0
+        let validTMDB: Double? = (voteCount > 0 && voteAverage > 0)
             ? (voteAverage * 10.0).rounded() / 10.0
             : nil
-        let tmdbPercent: Int? = voteAverage > 0
-            ? Int((voteAverage * 10.0).rounded())
-            : nil
+        let tmdbPercent: Int? = validTMDB.map { Int(($0 * 10.0).rounded()) }
 
         return IndexedMediaDraft(
             id: tmdbID,
@@ -64,8 +74,9 @@ struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
             backdropURL: backdropURL,
             director: "",
             creators: [],
-            imdbRating: estimatedIMDb,
-            imdbIsEstimated: estimatedIMDb != nil,
+            imdbRating: nil,
+            imdbIsEstimated: false,
+            tmdbRating: validTMDB,
             tmdbRatingPercent: tmdbPercent,
             genres: genreNames,
             cast: [],
@@ -103,7 +114,7 @@ struct TMDBService: Sendable {
     private let baseURL = "https://api.themoviedb.org/3"
     private let posterBase = "https://image.tmdb.org/t/p/w500"
     private let backdropBase = "https://image.tmdb.org/t/p/w780"
-    private let logoBase = "https://image.tmdb.org/t/p/w92"
+    private let logoBase = "https://image.tmdb.org/t/p/w154"
 
     private var session: URLSession {
         let cfg = URLSessionConfiguration.default
@@ -180,7 +191,7 @@ struct TMDBService: Sendable {
         )
 
         let decoded = try JSONDecoder().decode(TMDBMediaListResponseDTO.self, from: data)
-        return mapListItems(decoded.results, forcedFilter: filter)
+        return mapListItems(decoded.results, forcedFilter: filter, rankQuery: trimmed)
     }
 
     // MARK: - Weekly Trending
@@ -277,15 +288,14 @@ struct TMDBService: Sendable {
 
         let detail = try JSONDecoder().decode(TMDBMovieDetailDTO.self, from: data)
         let releaseYear = Self.parseYear(from: detail.release_date) ?? 0
-        let voteAvg = detail.vote_average ?? 0.0
-        let tmdbPercent: Int? = voteAvg > 0 ? Int((voteAvg * 10.0).rounded()) : nil
+        let voteCount = detail.vote_count ?? 0
+        let voteAvg = (voteCount > 0 ? (detail.vote_average ?? 0.0) : 0.0)
+        let tmdbRating: Double? = voteAvg > 0 ? (voteAvg * 10.0).rounded() / 10.0 : nil
+        let tmdbPercent: Int? = tmdbRating.map { Int(($0 * 10.0).rounded()) }
         let imdbID = Self.nonEmpty(detail.external_ids?.imdb_id) ?? Self.nonEmpty(detail.imdb_id)
 
-        let (imdbRating, imdbIsEstimated) = await resolveIMDbScore(
-            imdbID: imdbID,
-            omdbKey: omdbKey,
-            voteAverage: voteAvg
-        )
+        // Strictly genuine IMDb rating only (from OMDb). Never disguise TMDB vote_average as IMDb.
+        let genuineIMDb = await fetchOptionalIMDbRating(imdbID: imdbID, omdbKey: omdbKey)
 
         let director = (detail.credits?.crew ?? [])
             .first(where: { $0.job.lowercased() == "director" })?.name ?? ""
@@ -296,8 +306,6 @@ struct TMDBService: Sendable {
 
         let providers = extractProviders(from: detail.watchProviders, region: region)
         let trailerKey = extractYouTubeTrailerKey(from: detail.videos)
-        let rawGenres = (detail.genres ?? []).map { $0.name }
-        let genres = GenreCatalog.normalize(rawGenres)
 
         var overviewText = (detail.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if overviewText.isEmpty && language != "en-US" {
@@ -306,9 +314,14 @@ struct TMDBService: Sendable {
                 apiKey: apiKey
             )
         }
-        if overviewText.isEmpty {
-            overviewText = "Keine Beschreibung auf TMDB hinterlegt."
-        }
+
+        let rawGenres = (detail.genres ?? []).map { $0.name }
+        let genres = GenreCatalog.disambiguateCompositeGenres(
+            rawGenres,
+            title: detail.title,
+            originalTitle: Self.nonEmpty(detail.original_title) ?? detail.title,
+            overview: overviewText
+        )
 
         return IndexedMediaDraft(
             id: detail.id,
@@ -324,8 +337,9 @@ struct TMDBService: Sendable {
             backdropURL: detail.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
             director: director,
             creators: [],
-            imdbRating: imdbRating,
-            imdbIsEstimated: imdbIsEstimated,
+            imdbRating: genuineIMDb,
+            imdbIsEstimated: false,
+            tmdbRating: tmdbRating,
             tmdbRatingPercent: tmdbPercent,
             genres: genres,
             cast: Array(topCast),
@@ -380,15 +394,14 @@ struct TMDBService: Sendable {
             return 45
         }()
 
-        let voteAvg = detail.vote_average ?? 0.0
-        let tmdbPercent: Int? = voteAvg > 0 ? Int((voteAvg * 10.0).rounded()) : nil
+        let voteCount = detail.vote_count ?? 0
+        let voteAvg = (voteCount > 0 ? (detail.vote_average ?? 0.0) : 0.0)
+        let tmdbRating: Double? = voteAvg > 0 ? (voteAvg * 10.0).rounded() / 10.0 : nil
+        let tmdbPercent: Int? = tmdbRating.map { Int(($0 * 10.0).rounded()) }
         let imdbID = Self.nonEmpty(detail.external_ids?.imdb_id)
 
-        let (imdbRating, imdbIsEstimated) = await resolveIMDbScore(
-            imdbID: imdbID,
-            omdbKey: omdbKey,
-            voteAverage: voteAvg
-        )
+        // Strictly genuine IMDb rating only (from OMDb). Never disguise TMDB vote_average as IMDb.
+        let genuineIMDb = await fetchOptionalIMDbRating(imdbID: imdbID, omdbKey: omdbKey)
 
         let creators = (detail.created_by ?? []).map { $0.name }.filter { !$0.isEmpty }
         let directorFallback = (detail.credits?.crew ?? [])
@@ -415,8 +428,6 @@ struct TMDBService: Sendable {
 
         let providers = extractProviders(from: detail.watchProviders, region: region)
         let trailerKey = extractYouTubeTrailerKey(from: detail.videos)
-        let rawGenres = (detail.genres ?? []).map { $0.name }
-        let genres = GenreCatalog.normalize(rawGenres)
 
         var overviewText = (detail.overview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if overviewText.isEmpty && language != "en-US" {
@@ -425,9 +436,14 @@ struct TMDBService: Sendable {
                 apiKey: apiKey
             )
         }
-        if overviewText.isEmpty {
-            overviewText = "Keine Beschreibung auf TMDB hinterlegt."
-        }
+
+        let rawGenres = (detail.genres ?? []).map { $0.name }
+        let genres = GenreCatalog.disambiguateCompositeGenres(
+            rawGenres,
+            title: detail.name,
+            originalTitle: Self.nonEmpty(detail.original_name) ?? detail.name,
+            overview: overviewText
+        )
 
         let seasonCount = detail.number_of_seasons ?? seasons.count
         let episodeCount = detail.number_of_episodes ?? seasons.reduce(0) { $0 + $1.episodeCount }
@@ -446,8 +462,9 @@ struct TMDBService: Sendable {
             backdropURL: detail.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
             director: primaryCreatorLabel,
             creators: creators,
-            imdbRating: imdbRating,
-            imdbIsEstimated: imdbIsEstimated,
+            imdbRating: genuineIMDb,
+            imdbIsEstimated: false,
+            tmdbRating: tmdbRating,
             tmdbRatingPercent: tmdbPercent,
             genres: genres,
             cast: Array(topCast),
@@ -509,10 +526,11 @@ struct TMDBService: Sendable {
         return text
     }
 
-    // MARK: - List Mapping
+    // MARK: - List Mapping & Relevance Ranking
     private func mapListItems(
         _ items: [TMDBMediaListItemDTO],
-        forcedFilter: MediaTypeFilter
+        forcedFilter: MediaTypeFilter,
+        rankQuery: String? = nil
     ) -> [TMDBSearchHit] {
         var hits: [TMDBSearchHit] = []
         var seen = Set<String>()
@@ -531,7 +549,6 @@ struct TMDBService: Sendable {
                 } else if rawType == "tv" {
                     resolvedType = .tv
                 } else {
-                    // Skip person / collection results strictly
                     continue
                 }
             }
@@ -556,7 +573,9 @@ struct TMDBService: Sendable {
             guard seen.insert(key).inserted else { continue }
 
             let mappedGenres = (item.genre_ids ?? []).compactMap { Self.genreLookup[$0] }
-            let normalizedGenres = GenreCatalog.normalize(mappedGenres)
+            let voteCount = item.vote_count ?? 0
+            let popularity = item.popularity ?? 0.0
+            let validVoteAvg = voteCount > 0 ? (item.vote_average ?? 0.0) : 0.0
 
             hits.append(
                 TMDBSearchHit(
@@ -567,16 +586,52 @@ struct TMDBService: Sendable {
                     releaseYear: Self.parseYear(from: dateString) ?? 0,
                     posterURL: item.poster_path.map { "\(posterBase)\($0)" } ?? "",
                     backdropURL: item.backdrop_path.map { "\(backdropBase)\($0)" } ?? "",
-                    voteAverage: item.vote_average ?? 0.0,
+                    voteAverage: validVoteAvg,
+                    voteCount: voteCount,
+                    popularity: popularity,
                     overview: item.overview ?? "",
-                    genreNames: normalizedGenres
+                    genreNames: mappedGenres
                 )
             )
 
-            if hits.count >= 24 { break }
+            if hits.count >= 30 { break }
         }
 
-        return hits
+        if let rankQuery {
+            let q = rankQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let scored: [(offset: Int, hit: TMDBSearchHit, score: Double)] = hits.enumerated().map { idx, hit in
+                var score = 0.0
+                let lowerTitle = hit.title.lowercased()
+                let lowerOrig = hit.originalTitle.lowercased()
+                if lowerTitle == q || lowerOrig == q {
+                    score += 320
+                } else if lowerTitle.hasPrefix(q) || lowerOrig.hasPrefix(q) {
+                    score += 140
+                }
+                if !hit.posterURL.isEmpty {
+                    score += 240
+                }
+                if hit.voteCount >= 25 {
+                    score += 130
+                } else if hit.voteCount > 0 {
+                    score += 45
+                } else {
+                    score -= 90
+                }
+                score += min(120.0, sqrt(max(0.0, hit.popularity)) * 10.0)
+                score -= Double(idx) * 4.0
+                return (idx, hit, score)
+            }
+            return scored
+                .sorted { lhs, rhs in
+                    if lhs.score != rhs.score { return lhs.score > rhs.score }
+                    return lhs.offset < rhs.offset
+                }
+                .prefix(24)
+                .map { $0.hit }
+        }
+
+        return Array(hits.prefix(24))
     }
 
     // MARK: - Offline Fallbacks
@@ -602,7 +657,8 @@ struct TMDBService: Sendable {
     }
 
     private static func draftToHit(_ draft: IndexedMediaDraft) -> TMDBSearchHit {
-        TMDBSearchHit(
+        let score = draft.tmdbRating ?? (draft.tmdbRatingPercent.map { Double($0) / 10.0 } ?? 0.0)
+        return TMDBSearchHit(
             tmdbID: draft.id,
             mediaType: draft.mediaType,
             title: draft.title,
@@ -610,28 +666,15 @@ struct TMDBService: Sendable {
             releaseYear: draft.releaseYear,
             posterURL: draft.posterURL,
             backdropURL: draft.backdropURL,
-            voteAverage: draft.imdbRating ?? (draft.tmdbRatingPercent.map { Double($0) / 10.0 } ?? 8.0),
+            voteAverage: score,
+            voteCount: score > 0 ? 1000 : 0,
+            popularity: score > 0 ? 50.0 : 1.0,
             overview: draft.overview,
             genreNames: draft.genres
         )
     }
 
-    // MARK: - IMDb Score Resolution (OMDb exact or TMDB estimate)
-    private func resolveIMDbScore(
-        imdbID: String?,
-        omdbKey: String,
-        voteAverage: Double
-    ) async -> (Double?, Bool) {
-        if let exact = await fetchOptionalIMDbRating(imdbID: imdbID, omdbKey: omdbKey) {
-            return (exact, false)
-        }
-        if voteAverage > 0 {
-            let estimated = (voteAverage * 10.0).rounded() / 10.0
-            return (estimated, true)
-        }
-        return (nil, false)
-    }
-
+    // MARK: - Genuine IMDb Score Lookup (OMDb Only)
     private func fetchOptionalIMDbRating(imdbID: String?, omdbKey: String) async -> Double? {
         let cleanOMDb = omdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let imdbID, !imdbID.isEmpty, !cleanOMDb.isEmpty else { return nil }
@@ -767,6 +810,7 @@ struct TMDBService: Sendable {
         if lower.contains("hbo") || lower == "max" || lower.hasPrefix("max ") { return "HBO Max" }
         if lower.contains("sky") || lower.contains("wow") { return "Sky/WOW" }
         if lower.contains("paramount") { return "Paramount+" }
+        if lower.contains("rakuten") { return "Rakuten TV" }
         if lower.contains("canal+") || lower.contains("canal plus") { return "Canal+" }
         if lower.contains("mubi") { return "MUBI" }
         if lower.contains("crunchyroll") { return "Crunchyroll" }
@@ -795,6 +839,8 @@ private struct TMDBMediaListItemDTO: Decodable {
     let poster_path: String?
     let backdrop_path: String?
     let vote_average: Double?
+    let vote_count: Int?
+    let popularity: Double?
     let overview: String?
     let genre_ids: [Int]?
 }
@@ -814,6 +860,7 @@ private struct TMDBMovieDetailDTO: Decodable {
     let poster_path: String?
     let backdrop_path: String?
     let vote_average: Double?
+    let vote_count: Int?
     let genres: [TMDBGenreDTO]?
     let credits: TMDBCreditsDTO?
     let external_ids: TMDBExternalIDsDTO?
@@ -822,7 +869,7 @@ private struct TMDBMovieDetailDTO: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id, imdb_id, title, original_title, release_date, runtime
-        case overview, poster_path, backdrop_path, vote_average, genres
+        case overview, poster_path, backdrop_path, vote_average, vote_count, genres
         case credits, external_ids, videos
         case watchProviders = "watch/providers"
     }
@@ -843,6 +890,7 @@ private struct TMDBTVDetailDTO: Decodable {
     let poster_path: String?
     let backdrop_path: String?
     let vote_average: Double?
+    let vote_count: Int?
     let created_by: [TMDBCreatorDTO]?
     let genres: [TMDBGenreDTO]?
     let seasons: [TMDBSeasonDTO]?
@@ -854,7 +902,7 @@ private struct TMDBTVDetailDTO: Decodable {
     enum CodingKeys: String, CodingKey {
         case id, name, original_name, first_air_date, last_air_date, status
         case episode_run_time, last_episode_to_air, number_of_seasons, number_of_episodes
-        case overview, poster_path, backdrop_path, vote_average
+        case overview, poster_path, backdrop_path, vote_average, vote_count
         case created_by, genres, seasons, credits, external_ids, videos
         case watchProviders = "watch/providers"
     }

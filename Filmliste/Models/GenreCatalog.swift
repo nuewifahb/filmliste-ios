@@ -1,7 +1,11 @@
 import Foundation
 
-/// Maps TMDB genre names (German & English, movie & TV variants) to broad, filterable buckets.
+/// Maps TMDB genre names (German & English, movie & TV variants) to canonical filterable keys,
+/// while preserving composite TV genres ("Sci-Fi & Fantasy", "Action & Abenteuer") instead of mislabeling Fantasy as Sci-Fi.
 enum GenreCatalog {
+    static let sciFiFantasyComposite = "Sci-Fi & Fantasy"
+    static let actionAdventureComposite = "Action & Abenteuer"
+
     static let canonical: [String] = [
         "Action", "Abenteuer", "Sci-Fi", "Fantasy", "Drama", "Komödie",
         "Thriller", "Horror", "Krimi", "Mystery", "Romantik", "Animation",
@@ -9,7 +13,13 @@ enum GenreCatalog {
     ]
 
     private static let phraseRules: [(String, String)] = [
+        ("sci-fi & fantasy", "Sci-Fi & Fantasy"),
+        ("science-fiction & fantasy", "Sci-Fi & Fantasy"),
+        ("science fiction & fantasy", "Sci-Fi & Fantasy"),
+        ("action & adventure", "Action & Abenteuer"),
+        ("action & abenteuer", "Action & Abenteuer"),
         ("science fiction", "Sci-Fi"),
+        ("science-fiction", "Sci-Fi"),
         ("sci-fi", "Sci-Fi"),
         ("scifi", "Sci-Fi"),
         ("tv-film", ""),
@@ -25,10 +35,10 @@ enum GenreCatalog {
         "drama": "Drama",
         "komödie": "Komödie",
         "comedy": "Komödie",
-        "thriller": "Thriller",
-        "horror": "Horror",
         "krimi": "Krimi",
         "crime": "Krimi",
+        "thriller": "Thriller",
+        "horror": "Horror",
         "mystery": "Mystery",
         "liebesfilm": "Romantik",
         "romance": "Romantik",
@@ -65,8 +75,23 @@ enum GenreCatalog {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         if canonical.contains(trimmed) { return [trimmed] }
+        if trimmed == sciFiFantasyComposite || trimmed == actionAdventureComposite {
+            return [trimmed]
+        }
 
         let lower = trimmed.lowercased()
+
+        // Preserve TMDB TV composite genres verbatim so Fantasy series (e.g. Harry Potter) are never forced to "Sci-Fi".
+        if lower.contains("sci-fi & fantasy")
+            || lower.contains("science-fiction & fantasy")
+            || lower.contains("science fiction & fantasy")
+            || (lower.contains("sci-fi") && lower.contains("fantasy")) {
+            return [sciFiFantasyComposite]
+        }
+        if lower.contains("action & adventure") || lower.contains("action & abenteuer") {
+            return [actionAdventureComposite]
+        }
+
         var results: [String] = []
         var matchedPhrase = false
 
@@ -87,9 +112,60 @@ enum GenreCatalog {
         }
 
         if results.isEmpty && !matchedPhrase {
-            // Unknown genre (e.g. "Reality", "Talk") – keep as-is
             return [trimmed]
         }
         return results
+    }
+
+    /// Resolves TMDB TV composite genre "Sci-Fi & Fantasy" into "Fantasy" or "Sci-Fi" when title/overview signals are unambiguous.
+    static func disambiguateCompositeGenres(
+        _ genres: [String],
+        title: String,
+        originalTitle: String,
+        overview: String
+    ) -> [String] {
+        let normalized = normalize(genres)
+        guard normalized.contains(sciFiFantasyComposite) else {
+            return normalized
+        }
+
+        let corpus = "\(title) \(originalTitle) \(overview)".lowercased()
+
+        let fantasyCues = [
+            "harry potter", "hogwarts", "magic", "magie", "zauber", "wizard", "witch", "hexe",
+            "dragon", "drache", "throne", "rings", "mittelerde", "middle-earth", "elf", "sword",
+            "kingdom", "königreich", "curse", "fluch", "myth", "vampire", "vampir", "witcher",
+            "narnia", "percy jackson", "fantasy", "märchen", "fairy", "sorcer", "dumbledore",
+            "voldemort", "fabel", "prophecy", "prophezeiung", "goblin", "daemon", "demon"
+        ]
+        let sciFiCues = [
+            "space", "weltraum", "planet", "alien", "galaxy", "galaxie", "star trek", "star wars",
+            "cyber", "robot", "android", "zukunft", "future", "zeitreise", "time travel", "mars",
+            "raumschiff", "spaceship", "dystop", "sci-fi", "science fiction", "multiverse",
+            "multiversum", "quantum", "quanten", "clone", "klon", "post-apocalyp", "apokalypse"
+        ]
+
+        let fantasyScore = fantasyCues.filter { corpus.contains($0) }.count
+        let sciFiScore = sciFiCues.filter { corpus.contains($0) }.count
+
+        let replacement: String
+        if normalized.contains("Fantasy") && !normalized.contains("Sci-Fi") {
+            replacement = "Fantasy"
+        } else if fantasyScore > sciFiScore && fantasyScore > 0 {
+            replacement = "Fantasy"
+        } else if sciFiScore > fantasyScore && sciFiScore > 0 {
+            replacement = "Sci-Fi"
+        } else {
+            return normalized
+        }
+
+        var output: [String] = []
+        for g in normalized {
+            let value = (g == sciFiFantasyComposite) ? replacement : g
+            if !output.contains(value) {
+                output.append(value)
+            }
+        }
+        return output
     }
 }
