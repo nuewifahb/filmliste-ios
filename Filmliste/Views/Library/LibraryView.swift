@@ -11,13 +11,55 @@ struct LibraryView: View {
     @AppStorage(AppSettings.StorageKeys.librarySort)
     private var sortRaw: String = LibrarySort.recentlyAdded.rawValue
 
+    @AppStorage(AppSettings.StorageKeys.librarySelectedStatusFilter)
+    private var selectedStatusRaw: String = LibraryStatus.all.rawValue
+
+    @AppStorage(AppSettings.StorageKeys.libraryMediaTypeFilter)
+    private var mediaTypeFilterRaw: String = MediaTypeFilter.all.rawValue
+
     @Namespace private var zoomNamespace
 
     @State private var searchQuery: String = ""
-    @State private var selectedStatus: LibraryStatus = .all
-    @State private var filterState = LibraryFilterState()
+    @State private var selectedProviders: Set<String> = []
+    @State private var selectedGenres: Set<String> = []
     @State private var isShowingFilterSheet = false
     @State private var itemToDelete: Movie?
+
+    private var selectedStatus: LibraryStatus {
+        get { LibraryStatus.fromStored(selectedStatusRaw) }
+        nonmutating set { selectedStatusRaw = newValue.rawValue }
+    }
+
+    private var filterState: LibraryFilterState {
+        LibraryFilterState(
+            mediaType: MediaTypeFilter.fromStored(mediaTypeFilterRaw),
+            providers: selectedProviders,
+            genres: selectedGenres
+        )
+    }
+
+    private var filterStateBinding: Binding<LibraryFilterState> {
+        Binding(
+            get: {
+                LibraryFilterState(
+                    mediaType: MediaTypeFilter.fromStored(mediaTypeFilterRaw),
+                    providers: selectedProviders,
+                    genres: selectedGenres
+                )
+            },
+            set: { updated in
+                mediaTypeFilterRaw = updated.mediaType.rawValue
+                selectedProviders = updated.providers
+                selectedGenres = updated.genres
+            }
+        )
+    }
+
+    private func resetAllFacets() {
+        mediaTypeFilterRaw = MediaTypeFilter.all.rawValue
+        selectedProviders.removeAll()
+        selectedGenres.removeAll()
+    }
 
     private var viewMode: LibraryViewMode {
         LibraryViewMode(rawValue: viewModeRaw) ?? .grid
@@ -67,6 +109,7 @@ struct LibraryView: View {
             }
             .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle(L10n.tabLibrary)
+            .toolbar(.visible, for: .tabBar)
             .searchable(
                 text: $searchQuery,
                 placement: .navigationBarDrawer(displayMode: .automatic),
@@ -123,7 +166,7 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $isShowingFilterSheet) {
-                LibraryFilterSheet(filterState: $filterState, libraryItems: allItems)
+                LibraryFilterSheet(filterState: filterStateBinding, libraryItems: allItems)
             }
             .confirmationDialog(
                 L10n.deleteEntryTitle,
@@ -177,7 +220,7 @@ struct LibraryView: View {
                         Button {
                             Haptics.light()
                             withAnimation(.snappy(duration: 0.2)) {
-                                filterState.reset()
+                                resetAllFacets()
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -217,11 +260,8 @@ struct LibraryView: View {
                         ForEach(filteredItems) { item in
                             let transitionID = "lib-grid-\(item.id.uuidString)"
                             NavigationLink {
-                                MediaDetailView(
-                                    movie: item,
-                                    zoomSourceID: transitionID,
-                                    zoomNamespace: zoomNamespace
-                                )
+                                MediaDetailView(movie: item)
+                                    .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
                             } label: {
                                 LibraryGridTileView(item: item)
                                     .matchedTransitionSource(id: transitionID, in: zoomNamespace)
@@ -263,11 +303,8 @@ struct LibraryView: View {
                         let transitionID = "lib-list-\(item.id.uuidString)"
                         ZStack {
                             NavigationLink {
-                                MediaDetailView(
-                                    movie: item,
-                                    zoomSourceID: transitionID,
-                                    zoomNamespace: zoomNamespace
-                                )
+                                MediaDetailView(movie: item)
+                                    .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
                             } label: {
                                 EmptyView()
                             }
@@ -376,7 +413,7 @@ struct LibraryView: View {
                 Button {
                     Haptics.light()
                     withAnimation(.snappy(duration: 0.2)) {
-                        filterState.reset()
+                        resetAllFacets()
                         selectedStatus = .all
                         searchQuery = ""
                     }

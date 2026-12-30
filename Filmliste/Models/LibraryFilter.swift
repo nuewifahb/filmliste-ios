@@ -35,6 +35,17 @@ enum LibraryStatus: String, CaseIterable, Identifiable {
         case .favorites: return item.isFavorite
         }
     }
+
+    static func fromStored(_ raw: String) -> LibraryStatus {
+        if let exact = LibraryStatus(rawValue: raw) { return exact }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "all", "alle": return .all
+        case "watchlist": return .watchlist
+        case "watched", "gesehen": return .watched
+        case "favorites", "favoriten": return .favorites
+        default: return .all
+        }
+    }
 }
 
 enum MediaTypeFilter: String, CaseIterable, Identifiable, Codable {
@@ -58,6 +69,16 @@ enum MediaTypeFilter: String, CaseIterable, Identifiable, Codable {
         case .all: return true
         case .movies: return type == .movie
         case .series: return type == .tv
+        }
+    }
+
+    static func fromStored(_ raw: String) -> MediaTypeFilter {
+        if let exact = MediaTypeFilter(rawValue: raw) { return exact }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "all", "alle": return .all
+        case "movies", "movie", "filme", "film": return .movies
+        case "series", "tv", "serien", "serie": return .series
+        default: return .all
         }
     }
 }

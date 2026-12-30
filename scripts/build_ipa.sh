@@ -42,10 +42,10 @@ if [[ "$MODE" == "unsigned" ]]; then
     # Ad-hoc Mach-O signature (-): requires no Apple Developer account and ensures valid LC_CODE_SIGNATURE
     codesign --force --deep --sign - "$BUILD_DIR/Payload/Filmliste.app"
 
-    (cd "$BUILD_DIR" && zip -qry "$BUILD_DIR/Filmliste.ipa" Payload)
-    cp "$BUILD_DIR/Filmliste.ipa" "$BUILD_DIR/Filmliste-unsigned.ipa"
+    (cd "$BUILD_DIR" && zip -qry "$BUILD_DIR/FTW.ipa" Payload)
+    cp "$BUILD_DIR/FTW.ipa" "$BUILD_DIR/Filmliste.ipa"
     rm -rf "$BUILD_DIR/Payload"
-    echo "✓ Fertig: $BUILD_DIR/Filmliste.ipa"
+    echo "✓ Fertig: $BUILD_DIR/FTW.ipa"
 
 elif [[ "$MODE" == "signed" ]]; then
     if [[ -z "$TEAM_ID" ]]; then

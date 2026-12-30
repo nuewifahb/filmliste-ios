@@ -31,6 +31,7 @@ struct ProfileView: View {
             .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle(L10n.tabProfile)
             .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

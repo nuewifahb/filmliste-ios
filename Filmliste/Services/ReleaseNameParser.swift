@@ -80,7 +80,7 @@ public enum ReleaseNameParser {
         let dynamicRange = detectDynamicRange(lower: lower, tokens: tokens)
         let audio = detectAudio(lower: lower, tokens: tokens)
         let edition = detectEditions(lower: lower, tokens: tokens)
-        let languages = detectLanguages(lower: lower, tokens: tokens)
+        let languages = detectLanguages(raw: rawTitle, lower: lower, tokens: tokens)
         let seasonPackLabel = detectSeasonPack(raw: normalized, lower: lower, tokens: tokens)
 
         var badges: [SpecBadge] = []
@@ -331,16 +331,29 @@ public enum ReleaseNameParser {
     }
 
     // MARK: - Languages
-    private static func detectLanguages(lower: String, tokens: Set<String>) -> [String] {
+    private static func detectLanguages(raw: String, lower: String, tokens: Set<String>) -> [String] {
         var result: [String] = []
-        if tokens.contains("multi") || tokens.contains("dual") || matchesRegex(#"\bdual[ .-]?audio\b"#, in: lower) {
+        if tokens.contains("multi")
+            || tokens.contains("dual")
+            || lower.contains("multi audio")
+            || lower.contains("dual audio")
+            || lower.contains("multi subs")
+            || matchesRegex(#"\bdual[ .-]?audio\b"#, in: lower) {
             result.append("MULTI")
         }
-        if tokens.contains("german") || tokens.contains("ger") || tokens.contains("deutsch")
+        if tokens.contains("german")
+            || tokens.contains("ger")
+            || tokens.contains("deutsch")
+            || raw.contains("🇩🇪")
+            || raw.contains("🇨🇭")
+            || raw.contains("🇦🇹")
             || matchesRegex(#"\bger(?:man)?\b"#, in: lower) {
             result.append("DE")
         }
-        if tokens.contains("english") || tokens.contains("eng") {
+        if tokens.contains("english")
+            || tokens.contains("eng")
+            || raw.contains("🇬🇧")
+            || raw.contains("🇺🇸") {
             result.append("EN")
         }
         return result

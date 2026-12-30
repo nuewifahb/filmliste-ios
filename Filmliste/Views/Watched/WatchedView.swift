@@ -205,6 +205,7 @@ struct WatchedView: View {
             }
             .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle(L10n.tabWatched)
+            .toolbar(.visible, for: .tabBar)
             .searchable(
                 text: $searchQuery,
                 placement: .navigationBarDrawer(displayMode: .automatic),
@@ -301,11 +302,8 @@ struct WatchedView: View {
     private func watchedLinkRow(_ item: Movie) -> some View {
         let transitionID = "watched-\(item.id.uuidString)"
         return NavigationLink {
-            MediaDetailView(
-                movie: item,
-                zoomSourceID: transitionID,
-                zoomNamespace: zoomNamespace
-            )
+            MediaDetailView(movie: item)
+                .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
         } label: {
             watchedRow(item)
                 .matchedTransitionSource(id: transitionID, in: zoomNamespace)

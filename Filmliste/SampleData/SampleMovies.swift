@@ -268,6 +268,25 @@ enum SampleMovies {
                 didMutate = true
             }
 
+            // Remove legacy demo placeholder magnet links so real Stremio/Torznab results are fetched cleanly
+            let demoPlaceholderHashes: Set<String> = [
+                "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                "b2c3d4e5f60718293a4b5c6d7e8f901234567891",
+                "c3d4e5f60718293a4b5c6d7e8f90123456789102",
+                "d4e5f60718293a4b5c6d7e8f9012345678910213",
+                "e5f60718293a4b5c6d7e8f901234567891021324",
+                "f60718293a4b5c6d7e8f90123456789102132435"
+            ]
+            let existingMagnets = movie.magnetLinks
+            let filteredMagnets = existingMagnets.filter { item in
+                guard let hash = item.infoHash?.lowercased() else { return true }
+                return !demoPlaceholderHashes.contains(hash)
+            }
+            if filteredMagnets.count != existingMagnets.count {
+                movie.magnetLinks = filteredMagnets
+                didMutate = true
+            }
+
             // Backfill missing provider logo URLs with official TMDB w154 logos
             let currentProviders = movie.streamingProviders
             if currentProviders.contains(where: { $0.logoURL == nil || $0.logoURL?.isEmpty == true }) {
@@ -462,41 +481,7 @@ enum SampleMovies {
                 StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
                 StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
             ],
-            magnetLinks: [
-                MagnetLinkItem(
-                    id: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-                    title: "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.REMUX.DV.HDR10+.HEVC.TrueHD.7.1.Atmos.MULTI.GERMAN-GROUP",
-                    magnetURI: "magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.REMUX.DV.HDR10%2B.HEVC.TrueHD.7.1.Atmos.MULTI.GERMAN",
-                    quality: "4K UHD",
-                    sizeFormatted: "64.8 GB",
-                    seeders: 184,
-                    sourceName: "Torznab",
-                    peers: 22,
-                    sizeBytes: 69_578_470_195
-                ),
-                MagnetLinkItem(
-                    id: "b2c3d4e5f60718293a4b5c6d7e8f901234567891",
-                    title: "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.GERMAN.DL",
-                    magnetURI: "magnet:?xt=urn:btih:b2c3d4e5f60718293a4b5c6d7e8f901234567891&dn=Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.GERMAN.DL",
-                    quality: "4K UHD",
-                    sizeFormatted: "24.2 GB",
-                    seeders: 312,
-                    sourceName: "Torznab",
-                    peers: 39,
-                    sizeBytes: 25_984_552_140
-                ),
-                MagnetLinkItem(
-                    id: "c3d4e5f60718293a4b5c6d7e8f90123456789102",
-                    title: "Dune.Part.Two.2024.1080p.BluRay.x265.DTS-HD.MA.5.1.GERMAN",
-                    magnetURI: "magnet:?xt=urn:btih:c3d4e5f60718293a4b5c6d7e8f90123456789102&dn=Dune.Part.Two.2024.1080p.BluRay.x265.DTS-HD.MA.5.1.GERMAN",
-                    quality: "1080p",
-                    sizeFormatted: "9.4 GB",
-                    seeders: 245,
-                    sourceName: "Torznab",
-                    peers: 15,
-                    sizeBytes: 10_093_173_145
-                )
-            ]
+            magnetLinks: []
         ),
 
         // 2. Oppenheimer (Movie)
@@ -524,19 +509,7 @@ enum SampleMovies {
                 StreamingProvider(id: "bluetv", name: "blue TV", availabilityType: .rent),
                 StreamingProvider(id: "prime", name: "Prime Video", availabilityType: .buy)
             ],
-            magnetLinks: [
-                MagnetLinkItem(
-                    id: "d4e5f60718293a4b5c6d7e8f9012345678910213",
-                    title: "Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR10.HEVC.DTS-HD.MA.5.1.MULTI",
-                    magnetURI: "magnet:?xt=urn:btih:d4e5f60718293a4b5c6d7e8f9012345678910213&dn=Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR10.HEVC.DTS-HD.MA.5.1.MULTI",
-                    quality: "4K UHD",
-                    sizeFormatted: "72.4 GB",
-                    seeders: 162,
-                    sourceName: "Torznab",
-                    peers: 14,
-                    sizeBytes: 77_738_908_057
-                )
-            ]
+            magnetLinks: []
         ),
 
         // 3. Interstellar (Movie)
@@ -736,19 +709,7 @@ enum SampleMovies {
                 StreamingProvider(id: "netflix", name: "Netflix", availabilityType: .flatrate),
                 StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .buy)
             ],
-            magnetLinks: [
-                MagnetLinkItem(
-                    id: "e5f60718293a4b5c6d7e8f901234567891021324",
-                    title: "Breaking.Bad.S01-S05.Complete.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.MULTI.GERMAN",
-                    magnetURI: "magnet:?xt=urn:btih:e5f60718293a4b5c6d7e8f901234567891021324&dn=Breaking.Bad.S01-S05.Complete.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.MULTI.GERMAN",
-                    quality: "1080p",
-                    sizeFormatted: "148.0 GB",
-                    seeders: 129,
-                    sourceName: "Torznab",
-                    peers: 18,
-                    sizeBytes: 158_913_789_952
-                )
-            ]
+            magnetLinks: []
         ),
 
         // 10. Severance (TV Series)
@@ -782,19 +743,7 @@ enum SampleMovies {
             streamingProviders: [
                 StreamingProvider(id: "appletv", name: "Apple TV+", availabilityType: .flatrate)
             ],
-            magnetLinks: [
-                MagnetLinkItem(
-                    id: "f60718293a4b5c6d7e8f90123456789102132435",
-                    title: "Severance.S01.2160p.ATVP.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.MULTI.GERMAN",
-                    magnetURI: "magnet:?xt=urn:btih:f60718293a4b5c6d7e8f90123456789102132435&dn=Severance.S01.2160p.ATVP.WEB-DL.DDP5.1.Atmos.DV.HDR10.HEVC.MULTI.GERMAN",
-                    quality: "4K UHD",
-                    sizeFormatted: "38.5 GB",
-                    seeders: 204,
-                    sourceName: "Torznab",
-                    peers: 27,
-                    sizeBytes: 41_339_057_152
-                )
-            ]
+            magnetLinks: []
         ),
 
         // 11. Chernobyl (TV Mini-Series)

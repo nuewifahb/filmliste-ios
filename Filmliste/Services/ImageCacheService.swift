@@ -22,10 +22,15 @@ actor ImageCacheService {
     private let session: URLSession
 
     private init() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let dir = caches.appendingPathComponent("FilmlistePosterCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyDir = caches.appendingPathComponent("FilmlistePosterCache", isDirectory: true)
+        let dir = caches.appendingPathComponent("FTWPosterCache", isDirectory: true)
+        if fm.fileExists(atPath: legacyDir.path) && !fm.fileExists(atPath: dir.path) {
+            try? fm.moveItem(at: legacyDir, to: dir)
+        }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         self.diskDirectory = dir
 
         let config = URLSessionConfiguration.default

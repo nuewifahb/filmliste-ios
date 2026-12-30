@@ -24,7 +24,9 @@
 		EBCB071F551B9DF126EC30B1 /* MagnetLinkProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */; };
 		9E601FAD94AF4BF12A10023A /* PosterPaletteService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6216B5284F093A10D1065E42 /* PosterPaletteService.swift */; };
 		2301F745A3001BDA2B48EA10 /* ReleaseNameParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */; };
+		BE25232CDA647766C07AF866 /* StremioAddonService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD503BEC5C3A6108CEDDB09E /* StremioAddonService.swift */; };
 		C8C35412EF56EF5683D5A41C /* TMDBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */; };
+		94F534A673F8CBB2105E8C74 /* TorrentFileDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C100FE64A4429B6D8CFB02 /* TorrentFileDownloader.swift */; };
 		AA18E0951D457275E254A541 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F39EA74DC08560A486239FD /* AppTheme.swift */; };
 		F8F76ED4A2B5B0A2D3851EBE /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF4FD2631C94D1D2E6DA9A2 /* Haptics.swift */; };
 		D9228EAA9A83D3893FC8D16C /* LiquidGlassModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 297FF527944ADE2C0B892F0D /* LiquidGlassModifiers.swift */; };
@@ -66,7 +68,9 @@
 		628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MagnetLinkProvider.swift"; sourceTree = "<group>"; };
 		6216B5284F093A10D1065E42 /* PosterPaletteService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PosterPaletteService.swift"; sourceTree = "<group>"; };
 		8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReleaseNameParser.swift"; sourceTree = "<group>"; };
+		DD503BEC5C3A6108CEDDB09E /* StremioAddonService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StremioAddonService.swift"; sourceTree = "<group>"; };
 		28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TMDBService.swift"; sourceTree = "<group>"; };
+		68C100FE64A4429B6D8CFB02 /* TorrentFileDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TorrentFileDownloader.swift"; sourceTree = "<group>"; };
 		2F39EA74DC08560A486239FD /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppTheme.swift"; sourceTree = "<group>"; };
 		FAF4FD2631C94D1D2E6DA9A2 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Haptics.swift"; sourceTree = "<group>"; };
 		297FF527944ADE2C0B892F0D /* LiquidGlassModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LiquidGlassModifiers.swift"; sourceTree = "<group>"; };
@@ -177,7 +181,9 @@
 				628BEF19DF660E0F84B810A3 /* MagnetLinkProvider.swift */,
 				6216B5284F093A10D1065E42 /* PosterPaletteService.swift */,
 				8AE0C479E2088F3B81D90C49 /* ReleaseNameParser.swift */,
+				DD503BEC5C3A6108CEDDB09E /* StremioAddonService.swift */,
 				28D8CB31385D06D0EC7E4D93 /* TMDBService.swift */,
+				68C100FE64A4429B6D8CFB02 /* TorrentFileDownloader.swift */,
 			);
 			path = "Services";
 			sourceTree = "<group>";
@@ -356,7 +362,9 @@
 				EBCB071F551B9DF126EC30B1 /* MagnetLinkProvider.swift in Sources */,
 				9E601FAD94AF4BF12A10023A /* PosterPaletteService.swift in Sources */,
 				2301F745A3001BDA2B48EA10 /* ReleaseNameParser.swift in Sources */,
+				BE25232CDA647766C07AF866 /* StremioAddonService.swift in Sources */,
 				C8C35412EF56EF5683D5A41C /* TMDBService.swift in Sources */,
+				94F534A673F8CBB2105E8C74 /* TorrentFileDownloader.swift in Sources */,
 				AA18E0951D457275E254A541 /* AppTheme.swift in Sources */,
 				F8F76ED4A2B5B0A2D3851EBE /* Haptics.swift in Sources */,
 				D9228EAA9A83D3893FC8D16C /* LiquidGlassModifiers.swift in Sources */,
@@ -436,7 +444,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Filmliste/Info.plist;
@@ -445,7 +453,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.filmliste.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -460,7 +468,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Filmliste/Info.plist;
@@ -469,7 +477,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.filmliste.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
