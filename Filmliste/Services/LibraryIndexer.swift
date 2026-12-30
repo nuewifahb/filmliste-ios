@@ -90,12 +90,12 @@ final class LibraryIndexer {
         let omdbKey = settings.cleanOMDbKey
         let region = settings.watchRegion
         let language = settings.languageCode
-        let magnetConfig = settings.magnetConfiguration
+        let dualConfig = settings.dualTorrentConfiguration
 
         let tmdbID = movie.tmdbID
         let mediaType = movie.mediaType
         let service = self.tmdbService
-        let provider = self.magnetProvider
+        let magnetService = ConfigurableMagnetService()
 
         if let tmdbID, tmdbID > 0 {
             if let draft = try? await service.fetchCompleteMedia(
@@ -111,7 +111,23 @@ final class LibraryIndexer {
             }
         }
 
-        if includeMagnets && magnetConfig.isEnabled {
+        // Ensure IMDb ID exists before querying Stremio addons
+        if (movie.imdbID == nil || movie.imdbID?.isEmpty == true),
+           let tmdbID = movie.tmdbID, tmdbID > 0 {
+            if let resolvedIMDb = await service.fetchExternalIMDbID(
+                tmdbID: tmdbID,
+                mediaType: movie.mediaType,
+                apiKey: tmdbKey
+            ) {
+                movie.imdbID = resolvedIMDb
+                try? context.save()
+            }
+        }
+
+        if includeMagnets && dualConfig.hasAnyEnabled {
+            let defaultSeason: Int? = movie.isSeries ? nextSeasonToWatch(for: movie) : nil
+            let defaultEpisode: Int? = movie.isSeries ? 1 : nil
+
             let query = MagnetSearchQuery(
                 mediaType: movie.mediaType,
                 title: movie.title,
@@ -119,26 +135,69 @@ final class LibraryIndexer {
                 releaseYear: movie.releaseYear,
                 imdbID: movie.imdbID,
                 tmdbID: movie.tmdbID,
-                seasonNumber: nil
+                seasonNumber: defaultSeason,
+                episodeNumber: defaultEpisode
             )
-            if let fetched = try? await provider.searchMagnets(for: query, config: magnetConfig),
+            if let fetched = try? await magnetService.searchDualSources(for: query, config: dualConfig),
                !fetched.isEmpty {
-                mergeMagnets(fetched, into: movie)
+                let cacheKey = TorrentCacheService.cacheKey(
+                    mediaType: movie.mediaType,
+                    imdbID: movie.imdbID,
+                    tmdbID: movie.tmdbID,
+                    season: defaultSeason,
+                    episode: defaultEpisode
+                )
+                TorrentCacheService.shared.store(fetched, for: cacheKey, config: dualConfig)
+                mergeMagnets(fetched, into: movie, preserveExistingIndexerItems: movie.isSeries)
                 try? context.save()
             }
         }
     }
 
-    // MARK: - Targeted Magnet Refresh (Optional TV Season Filter)
+    // MARK: - Targeted Dual-Engine Torrent Refresh (Optional TV Season & Episode)
     @discardableResult
     func refreshMagnets(
         for movie: Movie,
         seasonNumber: Int? = nil,
+        episodeNumber: Int? = nil,
+        forceRefresh: Bool = false,
         in context: ModelContext
     ) async throws -> [MagnetLinkItem] {
         let settings = AppSettings.shared
-        let magnetConfig = settings.magnetConfiguration
-        guard magnetConfig.isEnabled else {
+        let dualConfig = settings.dualTorrentConfiguration
+        guard dualConfig.hasAnyEnabled else {
+            return movie.magnetLinks
+        }
+
+        // Ensure IMDb ID exists before querying Stremio addons
+        if (movie.imdbID == nil || movie.imdbID?.isEmpty == true),
+           let tmdbID = movie.tmdbID, tmdbID > 0 {
+            if let resolvedIMDb = await tmdbService.fetchExternalIMDbID(
+                tmdbID: tmdbID,
+                mediaType: movie.mediaType,
+                apiKey: settings.cleanTMDBKey
+            ) {
+                movie.imdbID = resolvedIMDb
+                try? context.save()
+            }
+        }
+
+        let targetSeason: Int? = movie.isSeries ? max(1, seasonNumber ?? nextSeasonToWatch(for: movie)) : nil
+        let targetEpisode: Int? = movie.isSeries ? max(1, episodeNumber ?? 1) : nil
+
+        let cacheKey = TorrentCacheService.cacheKey(
+            mediaType: movie.mediaType,
+            imdbID: movie.imdbID,
+            tmdbID: movie.tmdbID,
+            season: targetSeason,
+            episode: targetEpisode
+        )
+
+        if !forceRefresh, let cached = TorrentCacheService.shared.cachedItems(for: cacheKey, config: dualConfig) {
+            if !cached.isEmpty {
+                mergeMagnets(cached, into: movie, preserveExistingIndexerItems: movie.isSeries)
+                try? context.save()
+            }
             return movie.magnetLinks
         }
 
@@ -155,16 +214,28 @@ final class LibraryIndexer {
             releaseYear: movie.releaseYear,
             imdbID: movie.imdbID,
             tmdbID: movie.tmdbID,
-            seasonNumber: seasonNumber
+            seasonNumber: targetSeason,
+            episodeNumber: targetEpisode
         )
 
-        let provider = self.magnetProvider
-        let fetched = try await provider.searchMagnets(for: query, config: magnetConfig)
+        let fetched = try await ConfigurableMagnetService().searchDualSources(for: query, config: dualConfig)
+        TorrentCacheService.shared.store(fetched, for: cacheKey, config: dualConfig)
+
         if !fetched.isEmpty {
-            mergeMagnets(fetched, into: movie, preserveExistingIndexerItems: seasonNumber != nil)
+            let preserveOthers = movie.isSeries && (targetSeason != nil || targetEpisode != nil)
+            mergeMagnets(fetched, into: movie, preserveExistingIndexerItems: preserveOthers)
             try? context.save()
         }
         return movie.magnetLinks
+    }
+
+    func nextSeasonToWatch(for movie: Movie) -> Int {
+        let regular = movie.seasons.filter { $0.number > 0 }.sorted { $0.number < $1.number }
+        let watched = movie.watchedSeasons
+        if let next = regular.first(where: { !watched.contains($0.number) }) {
+            return next.number
+        }
+        return regular.first?.number ?? 1
     }
 
     // MARK: - Private Helpers
@@ -189,18 +260,11 @@ final class LibraryIndexer {
         preserveExistingIndexerItems: Bool = false
     ) {
         let existing = movie.magnetLinks
-        var merged: [MagnetLinkItem] = preserveExistingIndexerItems
+        let base: [MagnetLinkItem] = preserveExistingIndexerItems
             ? existing
             : existing.filter { $0.addedManually == true }
 
-        var seenKeys = Set(merged.map { ($0.infoHash ?? $0.id).lowercased() })
-        for item in incoming where item.isValidMagnet {
-            let dedupeKey = (item.infoHash ?? item.id).lowercased()
-            if seenKeys.insert(dedupeKey).inserted {
-                merged.append(item)
-            }
-        }
-
-        movie.magnetLinks = MagnetSortOption.bestQuality.sort(merged)
+        let merged = ConfigurableMagnetService.mergeAndDeduplicate(incoming + base)
+        movie.magnetLinks = merged
     }
 }

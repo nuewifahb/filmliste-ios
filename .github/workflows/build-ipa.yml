@@ -23,23 +23,23 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Compile & Package Filmliste.ipa
+      - name: Compile & Package FTW.ipa
         run: |
           chmod +x ./scripts/build_ipa.sh
           ./scripts/build_ipa.sh unsigned
 
-      - name: Upload Filmliste.ipa Artifact
+      - name: Upload FTW.ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Filmliste-IPA
-          path: build/Filmliste.ipa
+          name: FTW-IPA
+          path: build/FTW.ipa
 
-      - name: Publish GitHub Release with Filmliste.ipa
+      - name: Publish GitHub Release with FTW.ipa
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.0.${{ github.run_number }}"
-          gh release create "$TAG" build/Filmliste.ipa \
-            --title "Filmliste iOS $TAG" \
-            --notes "Filmliste v2 (iOS 26 Liquid Glass, Cinema Yellow, 10-Sterne-Bewertung, DE/EN, Serien- & Magnet-Updates). Ad-Hoc signiert für AltStore, SideStore, Feather, Sideloadly."
+          TAG="v2.1.${{ github.run_number }}"
+          gh release create "$TAG" build/FTW.ipa \
+            --title "FILMS TO WATCH (FTW) $TAG" \
+            --notes "FILMS TO WATCH (FTW) v2.1 — Native Stremio Addon (Torrentio) + Torznab Dual Engine, .torrent Download/Share, iTorrent Handoff, 120fps 10-Star Rating & iOS 26 Liquid Glass Tab Bar Fix."

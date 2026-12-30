@@ -9,6 +9,7 @@ struct MagnetSearchQuery: Hashable, Sendable {
     var imdbID: String?
     var tmdbID: Int?
     var seasonNumber: Int? = nil
+    var episodeNumber: Int? = nil
 
     init(
         mediaType: MediaType = .movie,
@@ -17,7 +18,8 @@ struct MagnetSearchQuery: Hashable, Sendable {
         releaseYear: Int,
         imdbID: String? = nil,
         tmdbID: Int? = nil,
-        seasonNumber: Int? = nil
+        seasonNumber: Int? = nil,
+        episodeNumber: Int? = nil
     ) {
         self.mediaType = mediaType
         self.title = title
@@ -26,6 +28,7 @@ struct MagnetSearchQuery: Hashable, Sendable {
         self.imdbID = imdbID
         self.tmdbID = tmdbID
         self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
     }
 }
 
@@ -56,7 +59,7 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
 
     /// Quality score that heavily penalizes dead (0 seeder) releases so live torrents always rank first.
     static func effectiveQualityScore(for item: MagnetLinkItem) -> Int {
-        var score = ReleaseNameParser.parse(item.title).qualityScore
+        var score = ReleaseNameParser.parse(item.metadataParseInput).qualityScore
         if let seeders = item.seeders {
             if seeders == 0 {
                 score -= 10_000
@@ -86,8 +89,8 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
                 let lSeed = lhs.seeders ?? -1
                 let rSeed = rhs.seeders ?? -1
                 if lSeed != rSeed { return lSeed > rSeed }
-                let lScore = ReleaseNameParser.parse(lhs.title).qualityScore
-                let rScore = ReleaseNameParser.parse(rhs.title).qualityScore
+                let lScore = ReleaseNameParser.parse(lhs.metadataParseInput).qualityScore
+                let rScore = ReleaseNameParser.parse(rhs.metadataParseInput).qualityScore
                 return lScore > rScore
             }
         case .smallestSize:

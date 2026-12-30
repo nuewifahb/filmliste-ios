@@ -269,6 +269,32 @@ struct TMDBService: Sendable {
         }
     }
 
+    // MARK: - External IMDb ID Lookup (for Stremio Addons)
+    func fetchExternalIMDbID(
+        tmdbID: Int,
+        mediaType: MediaType,
+        apiKey: String
+    ) async -> String? {
+        guard tmdbID > 0 else { return nil }
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !cleanKey.isEmpty {
+            let path = mediaType == .tv ? "/tv/\(tmdbID)/external_ids" : "/movie/\(tmdbID)/external_ids"
+            if let data = try? await performGET(path: path, queryItems: [], apiKey: cleanKey),
+               let dto = try? JSONDecoder().decode(TMDBExternalIDsDTO.self, from: data),
+               let imdb = Self.nonEmpty(dto.imdb_id),
+               imdb.lowercased().hasPrefix("tt") {
+                return imdb
+            }
+        }
+
+        if let fallback = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID && $0.mediaType == mediaType })?.imdbID,
+           fallback.lowercased().hasPrefix("tt") {
+            return fallback
+        }
+        return nil
+    }
+
     // MARK: - Private Movie Detail
     private func fetchCompleteMovie(
         tmdbID: Int,

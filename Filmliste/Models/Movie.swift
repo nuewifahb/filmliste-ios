@@ -57,6 +57,12 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
     var peers: Int?
     var sizeBytes: Int64?
     var addedManually: Bool?
+    // v2.1 backward-compatible optional fields
+    var torrentDownloadURL: String?
+    var providerOrigin: String?
+    var fileIdx: Int?
+    var episodeTag: String?
+    var rawMetadataText: String?
 
     init(
         id: String = UUID().uuidString,
@@ -68,7 +74,12 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
         sourceName: String = "Indexer",
         peers: Int? = nil,
         sizeBytes: Int64? = nil,
-        addedManually: Bool? = nil
+        addedManually: Bool? = nil,
+        torrentDownloadURL: String? = nil,
+        providerOrigin: String? = nil,
+        fileIdx: Int? = nil,
+        episodeTag: String? = nil,
+        rawMetadataText: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -80,6 +91,11 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
         self.peers = peers
         self.sizeBytes = sizeBytes
         self.addedManually = addedManually
+        self.torrentDownloadURL = torrentDownloadURL
+        self.providerOrigin = providerOrigin
+        self.fileIdx = fileIdx
+        self.episodeTag = episodeTag
+        self.rawMetadataText = rawMetadataText
     }
 
     var isValidMagnet: Bool {
@@ -94,9 +110,58 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
         return hash.isEmpty ? nil : String(hash)
     }
 
+    /// Returns a 40-character uppercase hex SHA-1 infoHash (decoding 32-char Base32 hashes when needed).
+    var infoHashHexUpper: String? {
+        guard let raw = infoHash else { return nil }
+        if raw.count == 40 && raw.allSatisfy({ $0.isHexDigit }) {
+            return raw.uppercased()
+        }
+        if raw.count == 32, let decoded = Self.base32Decode(raw.uppercased()), decoded.count == 20 {
+            return decoded.map { String(format: "%02X", $0) }.joined()
+        }
+        return nil
+    }
+
+    var metadataParseInput: String {
+        if let raw = rawMetadataText, !raw.isEmpty {
+            return "\(raw) \(title)"
+        }
+        return title
+    }
+
+    var displaySourceBadge: String {
+        let cleanSource = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSource.isEmpty { return cleanSource }
+        if let origin = providerOrigin, !origin.isEmpty { return origin }
+        return "Indexer"
+    }
+
     var resolvedSizeBytes: Int64 {
         if let sizeBytes, sizeBytes > 0 { return sizeBytes }
         return MagnetURIBuilder.parseSize(sizeFormatted)
+    }
+
+    private static func base32Decode(_ input: String) -> Data? {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        var lookup: [Character: UInt8] = [:]
+        for (idx, ch) in alphabet.enumerated() {
+            lookup[ch] = UInt8(idx)
+        }
+
+        var buffer: UInt32 = 0
+        var bitsLeft = 0
+        var output = Data()
+
+        for ch in input {
+            guard let val = lookup[ch] else { return nil }
+            buffer = (buffer << 5) | UInt32(val)
+            bitsLeft += 5
+            if bitsLeft >= 8 {
+                bitsLeft -= 8
+                output.append(UInt8((buffer >> bitsLeft) & 0xFF))
+            }
+        }
+        return output
     }
 }
 

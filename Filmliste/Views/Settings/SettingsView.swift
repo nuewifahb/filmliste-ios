@@ -27,6 +27,10 @@ struct SettingsView: View {
     @State private var tmdbTestMessage: String?
     @State private var tmdbTestSucceeded: Bool = false
 
+    @State private var isTestingStremio: Bool = false
+    @State private var stremioTestMessage: String?
+    @State private var stremioTestSucceeded: Bool = false
+
     @State private var isTestingMagnet: Bool = false
     @State private var magnetTestMessage: String?
     @State private var magnetTestSucceeded: Bool = false
@@ -57,6 +61,7 @@ struct SettingsView: View {
 
     private let tmdbService = TMDBService()
     private let magnetService = ConfigurableMagnetService()
+    private let stremioService = StremioAddonService()
 
     private var selectedViewMode: Binding<LibraryViewMode> {
         Binding(
@@ -85,10 +90,11 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                aboutBrandSection
                 languageAndDisplaySection
+                torrentSourcesSection
                 dataAndBackupSection
                 metadataAPIsSection
-                magnetIndexerSection
                 storageSection
             }
             .scrollContentBackground(.hidden)
@@ -127,12 +133,12 @@ struct SettingsView: View {
                 isPresented: $showingMarkdownExporter,
                 document: markdownExportDocument,
                 contentType: .plainText,
-                defaultFilename: "Filmliste.md"
+                defaultFilename: "FTW-Export.md"
             ) { result in
                 switch result {
                 case .success:
                     Haptics.success()
-                    showDataBanner("Filmliste.md ✓", succeeded: true)
+                    showDataBanner("FTW-Export.md ✓", succeeded: true)
                 case .failure(let error):
                     showDataBanner(error.localizedDescription, succeeded: false)
                 }
@@ -141,12 +147,12 @@ struct SettingsView: View {
                 isPresented: $showingJSONExporter,
                 document: jsonExportDocument,
                 contentType: .json,
-                defaultFilename: "Filmliste-Backup.json"
+                defaultFilename: "FTW-Backup.json"
             ) { result in
                 switch result {
                 case .success:
                     Haptics.success()
-                    showDataBanner("Filmliste-Backup.json ✓", succeeded: true)
+                    showDataBanner("FTW-Backup.json ✓", succeeded: true)
                 case .failure(let error):
                     showDataBanner(error.localizedDescription, succeeded: false)
                 }
@@ -167,6 +173,50 @@ struct SettingsView: View {
         .preferredColorScheme(.dark)
         .tint(AppTheme.accent)
         .environment(\.locale, settings.appLanguage.locale)
+    }
+
+    // MARK: - 0. Brand Header (FILMS TO WATCH / FTW)
+    private var aboutBrandSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                Text(L10n.appShortName)
+                    .font(.system(size: 16, weight: .black, design: .rounded))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 50, height: 50)
+                    .background(
+                        AppTheme.accent,
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L10n.appBrandTitle)
+                        .font(.headline.weight(.heavy))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Text(L10n.appAboutSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("v2.1")
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(AppTheme.surface)
     }
 
     // MARK: - 1. Language (Deutsch / English) & Display
@@ -298,7 +348,7 @@ struct SettingsView: View {
                     }
 
                     if !libraryItems.isEmpty {
-                        ShareLink(item: mdString, preview: SharePreview("Filmliste.md")) {
+                        ShareLink(item: mdString, preview: SharePreview("FTW-Export.md")) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
@@ -333,7 +383,7 @@ struct SettingsView: View {
                     if let jsonData = try? BackupAndMarkdownService.exportJSONData(items: libraryItems),
                        let jsonText = String(data: jsonData, encoding: .utf8),
                        !libraryItems.isEmpty {
-                        ShareLink(item: jsonText, preview: SharePreview("Filmliste-Backup.json")) {
+                        ShareLink(item: jsonText, preview: SharePreview("FTW-Backup.json")) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
@@ -473,27 +523,123 @@ struct SettingsView: View {
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 4. Magnet Indexer
-    private var magnetIndexerSection: some View {
+    // MARK: - 2. Dual Torrent Sources (Stremio Addon + Torznab)
+    private var torrentSourcesSection: some View {
         Section {
-            Picker(L10n.modeLabel, selection: $settings.magnetMode) {
-                ForEach(MagnetProviderMode.allCases) { mode in
-                    Text(mode.localizedTitle)
-                        .tag(mode)
+            // 1. Stremio Addon (Torrentio, Comet, MediaFusion, etc.)
+            Toggle(L10n.stremioAddonToggle, isOn: $settings.stremioEnabled)
+                .tint(AppTheme.accent)
+                .onChange(of: settings.stremioEnabled) { _, _ in
+                    Haptics.selection()
+                    TorrentCacheService.shared.invalidateAll()
+                }
+
+            if settings.stremioEnabled {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L10n.stremioURLFieldLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.textSecondary)
+
+                    TextField(
+                        AppSettings.defaultTorrentioURL,
+                        text: $settings.stremioAddonURL
+                    )
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.subheadline.monospaced())
+                    .onSubmit {
+                        normalizeStremioURLField()
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !clip.isEmpty {
+                                Haptics.light()
+                                settings.stremioAddonURL = StremioAddonService.normalizeAddonBaseURL(clip)
+                                stremioTestMessage = nil
+                                TorrentCacheService.shared.invalidateAll()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(L10n.paste)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Haptics.light()
+                            settings.stremioAddonURL = AppSettings.defaultTorrentioURL
+                            settings.stremioAddonName = "Torrentio"
+                            stremioTestMessage = nil
+                            TorrentCacheService.shared.invalidateAll()
+                        } label: {
+                            Text(L10n.stremioDefaultPreset)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                Button {
+                    Task { await testStremioAddon() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isTestingStremio {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "sparkles.tv")
+                        }
+                        Text(L10n.testStremioAddon)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer()
+                    }
+                }
+                .disabled(isTestingStremio || settings.stremioAddonURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                if let stremioTestMessage {
+                    statusRow(message: stremioTestMessage, succeeded: stremioTestSucceeded)
                 }
             }
 
-            if settings.magnetMode != .disabled {
+            // 2. Torznab (Prowlarr / Jackett / Bitmagnet)
+            Toggle(L10n.torznabToggle, isOn: $settings.torznabEnabled)
+                .tint(AppTheme.accent)
+                .onChange(of: settings.torznabEnabled) { _, _ in
+                    Haptics.selection()
+                    TorrentCacheService.shared.invalidateAll()
+                }
+
+            if settings.torznabEnabled {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.endpointLabel)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AppTheme.textSecondary)
 
                     TextField(
-                        settings.magnetMode == .torznab
-                            ? "http://192.168.1.50:9696/1/api"
-                            : "https://indexer.local/api/magnets",
-                        text: $settings.magnetEndpointURL
+                        "http://192.168.1.50:9696/1/api",
+                        text: $settings.torznabEndpointURL
                     )
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -509,9 +655,9 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Group {
                             if showMagnetKey {
-                                TextField("API-Key", text: $settings.magnetAPIKey)
+                                TextField("API-Key", text: $settings.torznabAPIKey)
                             } else {
-                                SecureField("API-Key", text: $settings.magnetAPIKey)
+                                SecureField("API-Key", text: $settings.torznabAPIKey)
                             }
                         }
                         .textInputAutocapitalization(.never)
@@ -528,16 +674,6 @@ struct SettingsView: View {
                     }
                 }
 
-                Stepper(value: $settings.magnetMaxResults, in: 3...25) {
-                    HStack {
-                        Text(L10n.maxResults)
-                        Spacer()
-                        Text("\(settings.magnetMaxResults)")
-                            .monospacedDigit()
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
-                }
-
                 Button {
                     Task { await testMagnetIndexer() }
                 } label: {
@@ -548,16 +684,28 @@ struct SettingsView: View {
                         } else {
                             Image(systemName: "bolt.horizontal.circle")
                         }
-                        Text(L10n.testIndexer)
+                        Text(L10n.testTorznabIndexer)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                         Spacer()
                     }
                 }
-                .disabled(isTestingMagnet || !settings.magnetConfiguration.isEnabled)
+                .disabled(isTestingMagnet || settings.torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if let magnetTestMessage {
                     statusRow(message: magnetTestMessage, succeeded: magnetTestSucceeded)
+                }
+            }
+
+            // Shared Max Results + Batch Refresh
+            Stepper(value: $settings.torrentMaxResults, in: 5...50, step: 5) {
+                HStack {
+                    Text(L10n.maxResults)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(settings.torrentMaxResults)")
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textSecondary)
                 }
             }
 
@@ -599,9 +747,9 @@ struct SettingsView: View {
                 statusRow(message: batchFinishedMessage, succeeded: true)
             }
         } header: {
-            Text(L10n.sectionMagnetIndexer)
+            Text(L10n.sectionTorrentSources)
         } footer: {
-            Text(L10n.indexerFooter)
+            Text(L10n.torrentSourcesFooter)
         }
         .listRowBackground(AppTheme.surface)
     }
@@ -776,9 +924,51 @@ struct SettingsView: View {
         }
     }
 
+    private func normalizeStremioURLField() {
+        let normalized = StremioAddonService.normalizeAddonBaseURL(settings.stremioAddonURL)
+        if !normalized.isEmpty && normalized != settings.stremioAddonURL {
+            settings.stremioAddonURL = normalized
+        }
+        TorrentCacheService.shared.invalidateAll()
+    }
+
+    private func testStremioAddon() async {
+        normalizeStremioURLField()
+        let urlString = settings.stremioAddonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !urlString.isEmpty else { return }
+
+        isTestingStremio = true
+        stremioTestMessage = nil
+
+        do {
+            let manifest = try await stremioService.testManifest(addonURL: urlString)
+            isTestingStremio = false
+            Haptics.success()
+            stremioTestSucceeded = true
+            let cleanName = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanName.isEmpty {
+                settings.stremioAddonName = cleanName
+            }
+            let ver = manifest.version.map { " v\($0)" } ?? ""
+            stremioTestMessage = "OK • \(cleanName)\(ver)"
+            TorrentCacheService.shared.invalidateAll()
+        } catch {
+            isTestingStremio = false
+            stremioTestSucceeded = false
+            stremioTestMessage = error.localizedDescription
+        }
+    }
+
     private func testMagnetIndexer() async {
-        let config = settings.magnetConfiguration
-        guard config.isEnabled else { return }
+        let endpoint = settings.torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpoint.isEmpty else { return }
+
+        let config = MagnetIndexerConfiguration(
+            mode: .torznab,
+            endpointURL: endpoint,
+            apiKey: settings.torznabAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            maxResults: settings.torrentMaxResults
+        )
 
         isTestingMagnet = true
         magnetTestMessage = nil
@@ -798,6 +988,7 @@ struct SettingsView: View {
             Haptics.success()
             magnetTestSucceeded = true
             magnetTestMessage = "OK (\(links.count))"
+            TorrentCacheService.shared.invalidateAll()
         } catch {
             isTestingMagnet = false
             magnetTestSucceeded = false
@@ -813,12 +1004,13 @@ struct SettingsView: View {
         batchFinishedMessage = nil
         batchProgressTotal = items.count
         batchProgressCurrent = 0
+        TorrentCacheService.shared.invalidateAll()
 
         for (index, item) in items.enumerated() {
             batchProgressCurrent = index + 1
             await LibraryIndexer.shared.refreshMetadata(
                 for: item,
-                includeMagnets: settings.magnetConfiguration.isEnabled,
+                includeMagnets: settings.dualTorrentConfiguration.hasAnyEnabled,
                 in: modelContext
             )
         }

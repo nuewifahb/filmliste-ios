@@ -1,12 +1,20 @@
 import SwiftUI
 import UIKit
 
+private struct ShareableTorrentFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct MagnetLinkSectionView: View {
     @Binding var magnetLinks: [MagnetLinkItem]
     let mediaType: MediaType
     let seasons: [SeasonInfo]
+    @Binding var selectedSeason: Int
+    @Binding var selectedEpisode: Int
     var isRefreshing: Bool = false
-    var onReload: ((Int?) async -> Void)? = nil
+    var onReload: ((Int?, Int?) async -> Void)? = nil
+    var onSelectEpisode: ((Int, Int) async -> Void)? = nil
     var onAddManual: ((MagnetLinkItem) -> Void)? = nil
     var onDelete: ((MagnetLinkItem) -> Void)? = nil
 
@@ -20,46 +28,55 @@ struct MagnetLinkSectionView: View {
     @State private var copyFeedbackTick: Int = 0
     @State private var isShowingManualSheet = false
 
+    // .torrent download & share sheet state
+    @State private var downloadingTorrentID: String?
+    @State private var sharedTorrentFile: ShareableTorrentFile?
+    @State private var unavailableTorrentLink: MagnetLinkItem?
+
     enum PackFilter: Hashable, Identifiable {
         case all
+        case episode
         case complete
-        case season(Int)
 
         var id: String {
             switch self {
             case .all: return "all"
+            case .episode: return "episode"
             case .complete: return "complete"
-            case .season(let s): return "s-\(s)"
             }
         }
 
         @MainActor
-        var localizedLabel: String {
+        func localizedLabel(season: Int, episode: Int) -> String {
             switch self {
             case .all: return L10n.all
+            case .episode: return String(format: "S%02dE%02d", season, episode)
             case .complete: return L10n.packComplete
-            case .season(let s): return String(format: "S%02d", s)
             }
-        }
-
-        var seasonNumberForFetch: Int? {
-            if case .season(let s) = self { return s }
-            return nil
         }
     }
 
-    private var availablePackFilters: [PackFilter] {
-        guard mediaType == .tv else { return [] }
-        var filters: [PackFilter] = [.all, .complete]
-        let regularSeasons = seasons.filter { $0.number > 0 }.sorted { $0.number < $1.number }
-        if regularSeasons.isEmpty {
-            filters.append(.season(1))
-        } else {
-            for s in regularSeasons {
-                filters.append(.season(s.number))
-            }
+    private var regularSeasons: [SeasonInfo] {
+        let filtered = seasons.filter { $0.number > 0 }.sorted { $0.number < $1.number }
+        if filtered.isEmpty {
+            return [SeasonInfo(number: 1, name: L10n.seasonLabel(1), episodeCount: 24, airYear: nil)]
         }
-        return filters
+        return filtered
+    }
+
+    private var maxEpisodesForSelectedSeason: Int {
+        if let info = regularSeasons.first(where: { $0.number == selectedSeason }), info.episodeCount > 0 {
+            return info.episodeCount
+        }
+        return 24
+    }
+
+    private var selectedEpisodeTag: String {
+        String(format: "S%02dE%02d", max(1, selectedSeason), max(1, selectedEpisode))
+    }
+
+    private var selectedSeasonTag: String {
+        String(format: "S%02d", max(1, selectedSeason))
     }
 
     private var displayedLinks: [MagnetLinkItem] {
@@ -69,24 +86,37 @@ struct MagnetLinkSectionView: View {
             }
 
             guard mediaType == .tv else { return true }
-            switch packFilter {
-            case .all:
-                return true
-            case .complete:
-                let specs = ReleaseNameParser.parse(item.title)
+            if item.addedManually == true { return true }
+
+            let specs = ReleaseNameParser.parse(item.metadataParseInput)
+            let upperTitle = item.title.uppercased()
+            let lowerTitle = item.title.lowercased()
+            let isCompletePack: Bool = {
                 if let pack = specs.seasonPackLabel {
                     return pack == "Komplett" || pack.contains("–") || pack.contains("-")
                 }
-                let lower = item.title.lowercased()
-                return lower.contains("complete") || lower.contains("komplett")
-            case .season(let number):
-                let tag = String(format: "S%02d", number)
-                let specs = ReleaseNameParser.parse(item.title)
-                if let pack = specs.seasonPackLabel, pack.uppercased().contains(tag) {
+                return lowerTitle.contains("complete") || lowerTitle.contains("komplett")
+            }()
+            let matchesSelectedSeasonPack: Bool = {
+                if let pack = specs.seasonPackLabel, pack.uppercased().contains(selectedSeasonTag) {
                     return true
                 }
-                let upper = item.title.uppercased()
-                return upper.contains(tag) || upper.contains("SEASON \(number)") || upper.contains("STAFFEL \(number)")
+                return (upperTitle.contains(selectedSeasonTag) && !upperTitle.contains("E"))
+                    || upperTitle.contains("SEASON \(selectedSeason)")
+                    || upperTitle.contains("STAFFEL \(selectedSeason)")
+            }()
+            let matchesSelectedEpisode: Bool = {
+                if item.episodeTag == selectedEpisodeTag { return true }
+                return upperTitle.contains(selectedEpisodeTag)
+            }()
+
+            switch packFilter {
+            case .all:
+                return matchesSelectedEpisode || matchesSelectedSeasonPack || isCompletePack || item.episodeTag == nil
+            case .episode:
+                return matchesSelectedEpisode
+            case .complete:
+                return isCompletePack || matchesSelectedSeasonPack
             }
         }
         return sortOption.sort(filtered)
@@ -98,9 +128,9 @@ struct MagnetLinkSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Row 1: Uncrowded Full Title + Count + Refresh & + Manual
+            // Row 1: Clean Title + Count + Refresh & + Manual
             HStack(spacing: 10) {
-                Text(L10n.magnetLinks)
+                Text(L10n.torrentsHeader)
                     .font(.headline)
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
@@ -124,7 +154,11 @@ struct MagnetLinkSectionView: View {
                     Button {
                         Haptics.light()
                         Task {
-                            await onReload(packFilter.seasonNumberForFetch)
+                            if mediaType == .tv {
+                                await onReload(selectedSeason, selectedEpisode)
+                            } else {
+                                await onReload(nil, nil)
+                            }
                         }
                     } label: {
                         Group {
@@ -166,7 +200,12 @@ struct MagnetLinkSectionView: View {
                 .buttonStyle(.plain)
             }
 
-            // Row 2: Horizontal Sort & 0-Seeder Filter Bar (zero header squeezing!)
+            // Series Compact Season & Episode Picker (S01 • E01)
+            if mediaType == .tv {
+                seriesEpisodePickerBar
+            }
+
+            // Row 2: Horizontal Sort & 0-Seeder Filter Bar
             if !magnetLinks.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -191,6 +230,32 @@ struct MagnetLinkSectionView: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .buttonStyle(.plain)
+                        }
+
+                        if mediaType == .tv {
+                            ForEach([PackFilter.all, .episode, .complete]) { chip in
+                                let isSelected = packFilter == chip
+                                Button {
+                                    Haptics.selection()
+                                    withAnimation(.snappy(duration: 0.18)) {
+                                        packFilter = chip
+                                    }
+                                } label: {
+                                    Text(chip.localizedLabel(season: selectedSeason, episode: selectedEpisode))
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6.5)
+                                        .background(
+                                            isSelected ? Color.white : AppTheme.surfaceElevated,
+                                            in: Capsule(style: .continuous)
+                                        )
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         if hasZeroSeederLinks || hideZeroSeeders {
@@ -222,53 +287,13 @@ struct MagnetLinkSectionView: View {
                 }
             }
 
-            // Row 3: TV Series Season Pack Chips
-            if mediaType == .tv {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(availablePackFilters) { chip in
-                            let isSelected = packFilter == chip
-                            Button {
-                                Haptics.selection()
-                                withAnimation(.snappy(duration: 0.18)) {
-                                    packFilter = chip
-                                }
-                                if case .season(let sNum) = chip {
-                                    let hasMatches = magnetLinks.contains { item in
-                                        let tag = String(format: "S%02d", sNum)
-                                        return item.title.uppercased().contains(tag)
-                                    }
-                                    if !hasMatches, let onReload {
-                                        Task { await onReload(sNum) }
-                                    }
-                                }
-                            } label: {
-                                Text(chip.localizedLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(isSelected ? Color.black : AppTheme.textPrimary)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        isSelected ? Color.white : AppTheme.surfaceElevated,
-                                        in: Capsule(style: .continuous)
-                                    )
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            // Magnet Rows or Empty State
+            // Torrent Result Cards or Empty State
             if displayedLinks.isEmpty {
                 emptyMagnetsCard
             } else {
                 VStack(spacing: 10) {
                     ForEach(displayedLinks) { link in
-                        magnetRow(link)
+                        torrentRow(link)
                     }
                 }
             }
@@ -283,13 +308,176 @@ struct MagnetLinkSectionView: View {
                 }
             }
         }
+        .sheet(item: $sharedTorrentFile) { file in
+            ActivityShareSheet(activityItems: [file.url])
+                .presentationDetents([.medium, .large])
+        }
+        .alert(
+            L10n.torrentUnavailableTitle,
+            isPresented: Binding(
+                get: { unavailableTorrentLink != nil },
+                set: { if !$0 { unavailableTorrentLink = nil } }
+            )
+        ) {
+            if let fallback = unavailableTorrentLink {
+                Button(L10n.copy) {
+                    copyMagnet(fallback)
+                    unavailableTorrentLink = nil
+                }
+            }
+            Button("OK", role: .cancel) {
+                unavailableTorrentLink = nil
+            }
+        } message: {
+            Text(L10n.torrentUnavailableMessage)
+        }
     }
 
-    // MARK: - Single Magnet Row
-    private func magnetRow(_ link: MagnetLinkItem) -> some View {
-        let specs = ReleaseNameParser.parse(link.title)
+    // MARK: - Series Compact Season & Episode Picker (S01 • E01)
+    private var seriesEpisodePickerBar: some View {
+        let maxEp = maxEpisodesForSelectedSeason
+        let canGoPrev = selectedEpisode > 1
+        let canGoNext = selectedEpisode < maxEp
+
+        return HStack(spacing: 8) {
+            Menu {
+                ForEach(regularSeasons) { season in
+                    Button {
+                        guard selectedSeason != season.number else { return }
+                        Haptics.selection()
+                        selectedSeason = season.number
+                        selectedEpisode = 1
+                        triggerEpisodeSelect(season: season.number, episode: 1)
+                    } label: {
+                        HStack {
+                            Text(L10n.seasonLabel(season.number))
+                            if season.episodeCount > 0 {
+                                Text("(\(season.episodeCount) Ep.)")
+                            }
+                            if season.number == selectedSeason {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(String(format: "S%02d", max(1, selectedSeason)))
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.accent)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Text("•")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AppTheme.textTertiary)
+
+            Menu {
+                ForEach(1...maxEp, id: \.self) { ep in
+                    Button {
+                        guard selectedEpisode != ep else { return }
+                        Haptics.selection()
+                        selectedEpisode = ep
+                        triggerEpisodeSelect(season: selectedSeason, episode: ep)
+                    } label: {
+                        HStack {
+                            Text("\(L10n.episodePickerLabel) \(ep)")
+                            if ep == selectedEpisode {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(String(format: "E%02d", max(1, selectedEpisode)))
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(AppTheme.surfaceElevated, in: Capsule(style: .continuous))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Button {
+                    guard canGoPrev else { return }
+                    Haptics.selection()
+                    let next = selectedEpisode - 1
+                    selectedEpisode = next
+                    triggerEpisodeSelect(season: selectedSeason, episode: next)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(canGoPrev ? AppTheme.textPrimary : AppTheme.textTertiary)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.surfaceElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canGoPrev)
+                .accessibilityLabel(L10n.prevEpisodeA11y)
+
+                Button {
+                    guard canGoNext else { return }
+                    Haptics.selection()
+                    let next = selectedEpisode + 1
+                    selectedEpisode = next
+                    triggerEpisodeSelect(season: selectedSeason, episode: next)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(canGoNext ? AppTheme.textPrimary : AppTheme.textTertiary)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.surfaceElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canGoNext)
+                .accessibilityLabel(L10n.nextEpisodeA11y)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            AppTheme.surface,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+    }
+
+    private func triggerEpisodeSelect(season: Int, episode: Int) {
+        if let onSelectEpisode {
+            Task {
+                await onSelectEpisode(season, episode)
+            }
+        } else if let onReload {
+            Task {
+                await onReload(season, episode)
+            }
+        }
+    }
+
+    // MARK: - Single Torrent Result Row (3 Action Buttons)
+    private func torrentRow(_ link: MagnetLinkItem) -> some View {
+        let specs = ReleaseNameParser.parse(link.metadataParseInput)
         let isExpanded = expandedLinkIDs.contains(link.id)
         let isCopied = copiedLinkID == link.id
+        let isDownloadingTorrent = downloadingTorrentID == link.id
 
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 7) {
@@ -342,8 +530,8 @@ struct MagnetLinkSectionView: View {
 
                     Spacer(minLength: 4)
 
-                    Text(link.addedManually == true ? L10n.manual : link.sourceName)
-                        .font(.caption2.weight(.medium))
+                    Text(link.addedManually == true ? L10n.manual : link.displaySourceBadge)
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(AppTheme.textTertiary)
                         .lineLimit(1)
                 }
@@ -376,19 +564,20 @@ struct MagnetLinkSectionView: View {
             }
             .buttonStyle(.plain)
 
-            // Non-wrapping Kopieren/Copy & Öffnen/Open Buttons
-            HStack(spacing: 8) {
+            // 3 Crisp, Non-Wrapping Actions (fits 375pt–430pt iPhones in DE & EN)
+            HStack(spacing: 7) {
+                // 1. Copy Magnet
                 Button {
                     copyMagnet(link)
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4.5) {
                         Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                         Text(isCopied ? L10n.copied : L10n.copy)
                             .font(.caption.weight(.bold))
                     }
                     .foregroundStyle(isCopied ? Color.black : AppTheme.textPrimary)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 8)
                     .background(
                         isCopied ? AppTheme.accent : AppTheme.surfaceElevated,
@@ -399,19 +588,49 @@ struct MagnetLinkSectionView: View {
                 }
                 .buttonStyle(.plain)
 
+                // 2. Download & Share .torrent File
+                Button {
+                    downloadAndShareTorrent(link)
+                } label: {
+                    HStack(spacing: 4.5) {
+                        if isDownloadingTorrent {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AppTheme.textPrimary)
+                        } else {
+                            Image(systemName: "arrow.down.doc")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        Text(L10n.torrentFileButton)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(
+                        AppTheme.surfaceElevated,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+                .disabled(downloadingTorrentID != nil)
+
+                // 3. Open in iTorrent
                 if let url = URL(string: link.magnetURI) {
                     Button {
                         Haptics.light()
                         openURL(url)
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4.5) {
                             Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(L10n.open)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(L10n.openInITorrentButton)
                                 .font(.caption.weight(.semibold))
                         }
                         .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.horizontal, 13)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .background(
                             AppTheme.surfaceElevated,
@@ -423,7 +642,7 @@ struct MagnetLinkSectionView: View {
                     .buttonStyle(.plain)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
             }
         }
         .padding(14)
@@ -438,11 +657,17 @@ struct MagnetLinkSectionView: View {
                 Label(L10n.copyMagnetURI, systemImage: "doc.on.doc")
             }
 
+            Button {
+                downloadAndShareTorrent(link)
+            } label: {
+                Label(L10n.downloadTorrentFile, systemImage: "arrow.down.doc")
+            }
+
             if let url = URL(string: link.magnetURI) {
                 Button {
                     openURL(url)
                 } label: {
-                    Label(L10n.openMagnetLink, systemImage: "arrow.up.right.square")
+                    Label(L10n.openInITorrentMenu, systemImage: "arrow.up.right.square")
                 }
             }
 
@@ -513,6 +738,28 @@ struct MagnetLinkSectionView: View {
         }
     }
 
+    private func downloadAndShareTorrent(_ link: MagnetLinkItem) {
+        guard downloadingTorrentID == nil else { return }
+        Haptics.light()
+        downloadingTorrentID = link.id
+        let apiKey = AppSettings.shared.torznabAPIKey
+
+        Task { @MainActor in
+            defer { downloadingTorrentID = nil }
+            do {
+                let fileURL = try await TorrentFileDownloader().downloadTorrentFile(
+                    for: link,
+                    torznabAPIKey: apiKey
+                )
+                Haptics.success()
+                sharedTorrentFile = ShareableTorrentFile(url: fileURL)
+            } catch {
+                Haptics.medium()
+                unavailableTorrentLink = link
+            }
+        }
+    }
+
     private func removeMagnet(_ link: MagnetLinkItem) {
         Haptics.medium()
         withAnimation(.snappy(duration: 0.2)) {
@@ -523,6 +770,17 @@ struct MagnetLinkSectionView: View {
             }
         }
     }
+}
+
+// MARK: - Native UIKit Share Sheet Wrapper for .torrent Files
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - Manual Magnet Entry Sheet
@@ -708,7 +966,8 @@ private struct ManualMagnetSheet: View {
             sourceName: "Manuell",
             peers: nil,
             sizeBytes: parsedBytes > 0 ? parsedBytes : nil,
-            addedManually: true
+            addedManually: true,
+            providerOrigin: "Manual"
         )
 
         Haptics.success()

@@ -76,6 +76,7 @@ struct SearchView: View {
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle(L10n.tabSearch)
             .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .tabBar)
             // Default placement lets iOS 26 morph the detached search circle into a bottom-anchored Liquid Glass search bar
             .searchable(text: $query, prompt: L10n.searchPrompt)
             .onSubmit(of: .search) {
@@ -291,19 +292,14 @@ struct SearchView: View {
 
                 ZStack(alignment: .topTrailing) {
                     NavigationLink {
-                        if let savedMovie {
-                            MediaDetailView(
-                                movie: savedMovie,
-                                zoomSourceID: transitionID,
-                                zoomNamespace: zoomNamespace
-                            )
-                        } else {
-                            MediaDetailView(
-                                draft: hit.toMinimalDraft(),
-                                zoomSourceID: transitionID,
-                                zoomNamespace: zoomNamespace
-                            )
+                        Group {
+                            if let savedMovie {
+                                MediaDetailView(movie: savedMovie)
+                            } else {
+                                MediaDetailView(draft: hit.toMinimalDraft())
+                            }
                         }
+                        .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
                     } label: {
                         SearchPosterTileContent(
                             hit: hit,

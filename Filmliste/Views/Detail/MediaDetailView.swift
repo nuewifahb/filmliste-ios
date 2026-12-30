@@ -21,6 +21,9 @@ struct MediaDetailView: View {
     @State private var isShowingDeleteConfirmation = false
     @State private var overviewExpanded = false
     @State private var trackingFeedbackTick = 0
+    @State private var selectedSeason: Int = 1
+    @State private var selectedEpisode: Int = 1
+    @State private var didInitSeriesSelection = false
 
     init(
         movie: Movie,
@@ -251,14 +254,13 @@ struct MediaDetailView: View {
                     magnetLinksSection
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 36)
+                .padding(.bottom, 88)
             }
         }
         .ignoresSafeArea(edges: .top)
         .background(AppTheme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if isIndexingNow {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -310,7 +312,6 @@ struct MediaDetailView: View {
             }
         }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: trackingFeedbackTick)
-        .applyZoomTransition(sourceID: zoomSourceID, in: zoomNamespace)
         .confirmationDialog(
             L10n.deleteEntryTitle,
             isPresented: $isShowingDeleteConfirmation,
@@ -342,7 +343,9 @@ struct MediaDetailView: View {
             }
         }
         .task(id: initialDraft?.libraryKey ?? resolvedMovie?.id.uuidString ?? "detail") {
+            initializeSeriesSelectionIfNeeded()
             await loadFullDetailsIfNeeded()
+            await autoLoadTorrentsIfNeeded()
         }
     }
 
@@ -1009,16 +1012,11 @@ struct MediaDetailView: View {
     // MARK: - 10-Star Rating & Short Multi-Line Personal Note
     private func personalReviewSection(movie: Movie) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            RatingControlView(
-                rating: Binding(
-                    get: { movie.userRating },
-                    set: { newVal in
-                        movie.userRating = newVal.map { RatingFormatter.snap($0) }
-                        movie.ratingScaleVersion = 2
-                        try? modelContext.save()
-                    }
-                )
-            )
+            StarRatingView(committedRating: movie.userRating) { newVal in
+                movie.userRating = newVal.map { RatingFormatter.snap($0) }
+                movie.ratingScaleVersion = 2
+                try? modelContext.save()
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.personalNote)
@@ -1170,7 +1168,7 @@ struct MediaDetailView: View {
         return buckets
     }
 
-    // MARK: - Magnet Links Section Binding
+    // MARK: - Magnet & Torrent Links Section Binding
     @ViewBuilder
     private var magnetLinksSection: some View {
         if let movie = resolvedMovie {
@@ -1184,9 +1182,24 @@ struct MediaDetailView: View {
                 ),
                 mediaType: movie.mediaType,
                 seasons: seasonsList,
+                selectedSeason: $selectedSeason,
+                selectedEpisode: $selectedEpisode,
                 isRefreshing: isRefreshingMagnets,
-                onReload: { seasonNum in
-                    await reloadMagnetsForSavedMovie(movie, seasonNumber: seasonNum)
+                onReload: { seasonNum, epNum in
+                    await reloadMagnetsForSavedMovie(
+                        movie,
+                        seasonNumber: seasonNum,
+                        episodeNumber: epNum,
+                        forceRefresh: true
+                    )
+                },
+                onSelectEpisode: { seasonNum, epNum in
+                    await reloadMagnetsForSavedMovie(
+                        movie,
+                        seasonNumber: seasonNum,
+                        episodeNumber: epNum,
+                        forceRefresh: false
+                    )
                 },
                 onAddManual: { newLink in
                     var current = movie.magnetLinks
@@ -1214,15 +1227,94 @@ struct MediaDetailView: View {
                 ),
                 mediaType: mediaType,
                 seasons: seasonsList,
+                selectedSeason: $selectedSeason,
+                selectedEpisode: $selectedEpisode,
                 isRefreshing: isRefreshingMagnets,
-                onReload: { seasonNum in
-                    await reloadMagnetsForDraft(seasonNumber: seasonNum)
+                onReload: { seasonNum, epNum in
+                    await reloadMagnetsForDraft(
+                        seasonNumber: seasonNum,
+                        episodeNumber: epNum,
+                        forceRefresh: true
+                    )
+                },
+                onSelectEpisode: { seasonNum, epNum in
+                    await reloadMagnetsForDraft(
+                        seasonNumber: seasonNum,
+                        episodeNumber: epNum,
+                        forceRefresh: false
+                    )
                 }
             )
         }
     }
 
     // MARK: - Actions & Background Fetching
+    private func initializeSeriesSelectionIfNeeded() {
+        guard !didInitSeriesSelection, isSeries else { return }
+        didInitSeriesSelection = true
+        if let movie = resolvedMovie {
+            selectedSeason = LibraryIndexer.shared.nextSeasonToWatch(for: movie)
+        } else if let firstSeason = seasonsList.first?.number {
+            selectedSeason = max(1, firstSeason)
+        } else {
+            selectedSeason = 1
+        }
+        selectedEpisode = 1
+    }
+
+    private func autoLoadTorrentsIfNeeded() async {
+        let dualConfig = AppSettings.shared.dualTorrentConfiguration
+        guard dualConfig.hasAnyEnabled else { return }
+
+        if let movie = resolvedMovie {
+            let targetSeason: Int? = movie.isSeries ? max(1, selectedSeason) : nil
+            let targetEpisode: Int? = movie.isSeries ? max(1, selectedEpisode) : nil
+            let cacheKey = TorrentCacheService.cacheKey(
+                mediaType: movie.mediaType,
+                imdbID: movie.imdbID,
+                tmdbID: movie.tmdbID,
+                season: targetSeason,
+                episode: targetEpisode
+            )
+
+            // Skip auto-fetch if already cached in memory or saved in SwiftData for this movie/episode
+            if TorrentCacheService.shared.cachedItems(for: cacheKey, config: dualConfig) != nil {
+                return
+            }
+
+            if movie.isSeries, let s = targetSeason, let e = targetEpisode {
+                let epTag = String(format: "S%02dE%02d", s, e)
+                let alreadyHasEpisode = movie.magnetLinks.contains { $0.episodeTag == epTag }
+                if alreadyHasEpisode { return }
+            } else if movie.magnetLinks.contains(where: { $0.addedManually != true }) {
+                return
+            }
+
+            await reloadMagnetsForSavedMovie(
+                movie,
+                seasonNumber: targetSeason,
+                episodeNumber: targetEpisode,
+                forceRefresh: false
+            )
+        } else if let draft = activeDraft {
+            let targetSeason: Int? = draft.mediaType == .tv ? max(1, selectedSeason) : nil
+            let targetEpisode: Int? = draft.mediaType == .tv ? max(1, selectedEpisode) : nil
+            let hasAny = draft.magnetLinks.contains { item in
+                if draft.mediaType == .tv, let s = targetSeason, let e = targetEpisode {
+                    return item.episodeTag == String(format: "S%02dE%02d", s, e)
+                }
+                return true
+            }
+            if !hasAny {
+                await reloadMagnetsForDraft(
+                    seasonNumber: targetSeason,
+                    episodeNumber: targetEpisode,
+                    forceRefresh: false
+                )
+            }
+        }
+    }
+
     private func saveDraftToLibrary(asWatched: Bool) {
         guard let draft = activeDraft else { return }
         Haptics.success()
@@ -1255,23 +1347,65 @@ struct MediaDetailView: View {
         }
     }
 
-    private func reloadMagnetsForSavedMovie(_ movie: Movie, seasonNumber: Int?) async {
+    private func reloadMagnetsForSavedMovie(
+        _ movie: Movie,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        forceRefresh: Bool
+    ) async {
         isRefreshingMagnets = true
         defer { isRefreshingMagnets = false }
         _ = try? await LibraryIndexer.shared.refreshMagnets(
             for: movie,
             seasonNumber: seasonNumber,
+            episodeNumber: episodeNumber,
+            forceRefresh: forceRefresh,
             in: modelContext
         )
     }
 
-    private func reloadMagnetsForDraft(seasonNumber: Int?) async {
-        guard let draft = activeDraft else { return }
-        let config = AppSettings.shared.magnetConfiguration
-        guard config.isEnabled else { return }
+    private func reloadMagnetsForDraft(
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        forceRefresh: Bool
+    ) async {
+        guard var draft = activeDraft else { return }
+        let settings = AppSettings.shared
+        let dualConfig = settings.dualTorrentConfiguration
+        guard dualConfig.hasAnyEnabled else { return }
 
         isRefreshingMagnets = true
         defer { isRefreshingMagnets = false }
+
+        // Ensure IMDb ID exists before querying Stremio addons
+        if (draft.imdbID == nil || draft.imdbID?.isEmpty == true), draft.id > 0 {
+            if let resolvedIMDb = await TMDBService().fetchExternalIMDbID(
+                tmdbID: draft.id,
+                mediaType: draft.mediaType,
+                apiKey: settings.cleanTMDBKey
+            ) {
+                draft.imdbID = resolvedIMDb
+                draftState = draft
+            }
+        }
+
+        let targetSeason: Int? = draft.mediaType == .tv ? max(1, seasonNumber ?? selectedSeason) : nil
+        let targetEpisode: Int? = draft.mediaType == .tv ? max(1, episodeNumber ?? selectedEpisode) : nil
+
+        let cacheKey = TorrentCacheService.cacheKey(
+            mediaType: draft.mediaType,
+            imdbID: draft.imdbID,
+            tmdbID: draft.id,
+            season: targetSeason,
+            episode: targetEpisode
+        )
+
+        if !forceRefresh, let cached = TorrentCacheService.shared.cachedItems(for: cacheKey, config: dualConfig) {
+            var updated = draft
+            updated.magnetLinks = ConfigurableMagnetService.mergeAndDeduplicate(cached + updated.magnetLinks)
+            draftState = updated
+            return
+        }
 
         let query = MagnetSearchQuery(
             mediaType: draft.mediaType,
@@ -1280,23 +1414,17 @@ struct MediaDetailView: View {
             releaseYear: draft.releaseYear,
             imdbID: draft.imdbID,
             tmdbID: draft.id,
-            seasonNumber: seasonNumber
+            seasonNumber: targetSeason,
+            episodeNumber: targetEpisode
         )
 
-        if let fetched = try? await ConfigurableMagnetService().searchMagnets(for: query, config: config),
-           !fetched.isEmpty {
-            var updated = draft
-            var existingHashes = Set(updated.magnetLinks.compactMap { $0.infoHash })
-            for item in fetched {
-                if let hash = item.infoHash {
-                    if existingHashes.insert(hash).inserted {
-                        updated.magnetLinks.append(item)
-                    }
-                } else if !updated.magnetLinks.contains(where: { $0.id == item.id }) {
-                    updated.magnetLinks.append(item)
-                }
+        if let fetched = try? await ConfigurableMagnetService().searchDualSources(for: query, config: dualConfig) {
+            TorrentCacheService.shared.store(fetched, for: cacheKey, config: dualConfig)
+            if !fetched.isEmpty {
+                var updated = draft
+                updated.magnetLinks = ConfigurableMagnetService.mergeAndDeduplicate(fetched + updated.magnetLinks)
+                draftState = updated
             }
-            draftState = updated
         }
     }
 
@@ -1325,26 +1453,13 @@ struct MediaDetailView: View {
                 language: settings.languageCode
             )
 
-            let magConfig = settings.magnetConfiguration
-            if magConfig.isEnabled && fullDraft.magnetLinks.isEmpty {
-                let query = MagnetSearchQuery(
-                    mediaType: fullDraft.mediaType,
-                    title: fullDraft.title,
-                    originalTitle: fullDraft.originalTitle,
-                    releaseYear: fullDraft.releaseYear,
-                    imdbID: fullDraft.imdbID,
-                    tmdbID: fullDraft.id
-                )
-                if let magnets = try? await ConfigurableMagnetService().searchMagnets(for: query, config: magConfig),
-                   !magnets.isEmpty {
-                    fullDraft.magnetLinks = magnets
-                }
-            } else if fullDraft.magnetLinks.isEmpty && !draft.magnetLinks.isEmpty {
+            if fullDraft.magnetLinks.isEmpty && !draft.magnetLinks.isEmpty {
                 fullDraft.magnetLinks = draft.magnetLinks
             }
 
             if !Task.isCancelled {
                 draftState = fullDraft
+                initializeSeriesSelectionIfNeeded()
             }
         } catch {
             // Keep initial draft preview gracefully if offline or no TMDB key

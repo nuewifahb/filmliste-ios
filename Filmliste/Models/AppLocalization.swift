@@ -294,25 +294,45 @@ enum L10n {
         t("Keine Beschreibung auf TMDB hinterlegt.", "No overview available on TMDB.")
     }
 
-    // MARK: Magnet Links
-    static var magnetLinks: String { t("Magnet-Links", "Magnet Links") }
+    // MARK: Branding
+    static var appBrandTitle: String { "FILMS TO WATCH" }
+    static var appShortName: String { "FTW" }
+    static var appAboutSubtitle: String {
+        t("Deine Film- & Serien-Bibliothek", "Your Movie & Series Library")
+    }
+
+    // MARK: Magnet & Torrent Links
+    static var magnetLinks: String { t("Torrents", "Torrents") }
+    static var torrentsHeader: String { "Torrents" }
+    static var episodePickerLabel: String { "Episode" }
+    static var prevEpisodeA11y: String { t("Vorherige Episode", "Previous Episode") }
+    static var nextEpisodeA11y: String { t("Nächste Episode", "Next Episode") }
+    static var torrentFileButton: String { ".torrent" }
+    static var openInITorrentButton: String { "iTorrent" }
+    static var downloadTorrentFile: String { t(".torrent teilen", "Share .torrent") }
+    static var openInITorrentMenu: String { t("In iTorrent öffnen", "Open in iTorrent") }
+    static var torrentUnavailableTitle: String { t("Nur Magnet-Link verfügbar", "Magnet Link Only") }
+    static var torrentUnavailableMessage: String {
+        t("Für diesen Release ist keine .torrent-Datei im Cache hinterlegt. Nutze «Kopieren» oder «iTorrent» mit dem Magnet-Link.",
+          "No cached .torrent file was found for this release. Use Copy or iTorrent with the Magnet link.")
+    }
     static var hideZeroSeeders: String { t("Ohne 0 Seeder", "Hide 0 Seeders") }
     static var packComplete: String { t("Komplett", "Complete") }
     static var magnetSortBest: String { t("Beste Qualität", "Best Quality") }
     static var magnetSortSeeders: String { t("Meiste Seeder", "Most Seeders") }
     static var magnetSortSize: String { t("Grösse", "Size") }
-    static var noMagnetsTitle: String { t("Keine Magnet-Links", "No Magnet Links") }
+    static var noMagnetsTitle: String { t("Keine Torrents gefunden", "No Torrents Found") }
     static var noMagnetsSubtitle: String {
-        t("Über «+ Manuell» hinzufügen oder Indexer aktualisieren.",
-          "Add via \"+ Manual\" or refresh from your indexer.")
+        t("Quelle in Einstellungen prüfen oder «+ Manuell» nutzen.",
+          "Check sources in Settings or add via \"+ Manual\".")
     }
     static var noMagnetsFilteredTitle: String { t("Keine passenden Treffer", "No Matching Releases") }
     static var noMagnetsFilteredSubtitle: String {
         t("Filter anpassen oder neu laden.", "Adjust filters or reload.")
     }
     static var copyMagnetURI: String { t("Magnet-URI kopieren", "Copy Magnet URI") }
-    static var openMagnetLink: String { t("Magnet öffnen", "Open Magnet") }
-    static var deleteMagnetLink: String { t("Magnet löschen", "Delete Magnet") }
+    static var openMagnetLink: String { t("In iTorrent öffnen", "Open in iTorrent") }
+    static var deleteMagnetLink: String { t("Torrent löschen", "Delete Torrent") }
     static var addMagnetTitle: String { t("Magnet hinzufügen", "Add Magnet") }
     static var magnetInputHeader: String { t("Magnet-URI / Info-Hash", "Magnet URI / Info Hash") }
     static var releaseNameOptional: String { t("Release-Name (optional)", "Release Name (optional)") }
@@ -394,7 +414,18 @@ enum L10n {
           "Yellow IMDb badges appear only with verified OMDb scores. Otherwise TMDB ratings are shown.")
     }
 
-    static var sectionMagnetIndexer: String { t("Magnet-Indexer (CH)", "Magnet Indexer (CH)") }
+    static var sectionMagnetIndexer: String { t("Torrent-Quellen", "Torrent Sources") }
+    static var sectionTorrentSources: String { t("Torrent-Quellen", "Torrent Sources") }
+    static var stremioAddonToggle: String { t("Stremio-Addon (Torrentio)", "Stremio Addon (Torrentio)") }
+    static var stremioURLFieldLabel: String { t("Addon-URL", "Addon URL") }
+    static var stremioDefaultPreset: String { t("Torrentio Standard", "Torrentio Default") }
+    static var testStremioAddon: String { t("Addon testen", "Test Addon") }
+    static var torznabToggle: String { "Torznab (Prowlarr / Jackett)" }
+    static var testTorznabIndexer: String { t("Indexer testen", "Test Indexer") }
+    static var torrentSourcesFooter: String {
+        t("Stremio-Addons (z. B. Torrentio) und Torznab lassen sich einzeln oder parallel nutzen. Duplikate werden per Info-Hash zusammengeführt.",
+          "Use Stremio addons (e.g. Torrentio) and Torznab individually or together. Duplicates are merged by infoHash.")
+    }
     static var modeLabel: String { t("Modus", "Mode") }
     static var endpointLabel: String { t("Endpoint-URL", "Endpoint URL") }
     static var apiKeyOptional: String { t("API-Key (optional)", "API Key (optional)") }
@@ -402,8 +433,8 @@ enum L10n {
     static var testIndexer: String { t("Indexer testen", "Test Indexer") }
     static var refreshAllLibrary: String { t("Bibliothek aktualisieren", "Refresh All Metadata") }
     static var indexerFooter: String {
-        t("Torznab (Prowlarr/Jackett) oder JSON-API. Speichert nur magnet:?xt=urn:btih:… Links.",
-          "Torznab (Prowlarr/Jackett) or JSON API. Stores magnet:?xt=urn:btih:… URIs only.")
+        t("Stremio-Addons (z. B. Torrentio) und Torznab lassen sich einzeln oder parallel nutzen. Duplikate werden per Info-Hash zusammengeführt.",
+          "Use Stremio addons (e.g. Torrentio) and Torznab individually or together. Duplicates are merged by infoHash.")
     }
 
     static var sectionStorage: String { t("Speicher", "Storage") }
