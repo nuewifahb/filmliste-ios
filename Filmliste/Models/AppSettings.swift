@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -64,7 +65,15 @@ struct DualTorrentConfiguration: Hashable, Sendable {
     var cacheFingerprint: String {
         let cleanStremio = stremioAddonURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanTorznab = torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(isStremioActive)|\(cleanStremio)|\(isTorznabActive)|\(cleanTorznab)|\(maxResults)"
+        let cleanKey = torznabAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyDigest: String
+        if cleanKey.isEmpty {
+            keyDigest = "nokey"
+        } else {
+            let digest = SHA256.hash(data: Data(cleanKey.utf8))
+            keyDigest = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+        return "\(isStremioActive)|\(cleanStremio)|\(isTorznabActive)|\(cleanTorznab)|\(keyDigest)|\(maxResults)"
     }
 }
 
@@ -145,25 +154,50 @@ final class AppSettings {
 
     // MARK: Dual Torrent Engine (Stremio Addon + Torznab)
     var stremioEnabled: Bool {
-        didSet { UserDefaults.standard.set(stremioEnabled, forKey: Keys.stremioEnabled) }
+        didSet {
+            UserDefaults.standard.set(stremioEnabled, forKey: Keys.stremioEnabled)
+            TorrentCacheService.shared.invalidateAll()
+        }
     }
 
     var stremioAddonURL: String {
-        didSet { UserDefaults.standard.set(stremioAddonURL, forKey: Keys.stremioAddonURL) }
+        didSet {
+            UserDefaults.standard.set(stremioAddonURL, forKey: Keys.stremioAddonURL)
+            if stremioAddonURL != oldValue {
+                let inferred = Self.inferAddonDisplayName(from: stremioAddonURL)
+                if stremioAddonName != inferred {
+                    stremioAddonName = inferred
+                }
+            }
+            TorrentCacheService.shared.invalidateAll()
+        }
     }
 
     var stremioAddonName: String {
-        didSet { UserDefaults.standard.set(stremioAddonName, forKey: Keys.stremioAddonName) }
+        didSet {
+            UserDefaults.standard.set(stremioAddonName, forKey: Keys.stremioAddonName)
+        }
     }
 
     var torznabEnabled: Bool {
-        didSet { UserDefaults.standard.set(torznabEnabled, forKey: Keys.torznabEnabled) }
+        didSet {
+            UserDefaults.standard.set(torznabEnabled, forKey: Keys.torznabEnabled)
+            let mirroredMode: MagnetProviderMode = torznabEnabled ? .torznab : .disabled
+            if magnetMode != mirroredMode {
+                magnetMode = mirroredMode
+            }
+            TorrentCacheService.shared.invalidateAll()
+        }
     }
 
     var torznabEndpointURL: String {
         didSet {
             UserDefaults.standard.set(torznabEndpointURL, forKey: Keys.torznabEndpointURL)
             UserDefaults.standard.set(torznabEndpointURL, forKey: Keys.magnetEndpointURL)
+            if magnetEndpointURL != torznabEndpointURL {
+                magnetEndpointURL = torznabEndpointURL
+            }
+            TorrentCacheService.shared.invalidateAll()
         }
     }
 
@@ -171,18 +205,26 @@ final class AppSettings {
         didSet {
             UserDefaults.standard.set(torznabAPIKey, forKey: Keys.torznabAPIKey)
             UserDefaults.standard.set(torznabAPIKey, forKey: Keys.magnetAPIKey)
+            if magnetAPIKey != torznabAPIKey {
+                magnetAPIKey = torznabAPIKey
+            }
+            TorrentCacheService.shared.invalidateAll()
         }
     }
 
     var torrentMaxResults: Int {
         didSet {
+            // Swift does NOT re-enter didSet on self-assignment, so always persist clamped directly here!
             let clamped = min(50, max(5, torrentMaxResults))
-            if clamped != torrentMaxResults {
+            if torrentMaxResults != clamped {
                 torrentMaxResults = clamped
-                return
             }
             UserDefaults.standard.set(clamped, forKey: Keys.torrentMaxResults)
             UserDefaults.standard.set(clamped, forKey: Keys.magnetMaxResults)
+            if magnetMaxResults != clamped {
+                magnetMaxResults = clamped
+            }
+            TorrentCacheService.shared.invalidateAll()
         }
     }
 
@@ -211,9 +253,13 @@ final class AppSettings {
 
     var magnetMaxResults: Int {
         didSet {
-            UserDefaults.standard.set(magnetMaxResults, forKey: Keys.magnetMaxResults)
-            if torrentMaxResults != magnetMaxResults {
-                torrentMaxResults = magnetMaxResults
+            let clamped = min(50, max(5, magnetMaxResults))
+            if magnetMaxResults != clamped {
+                magnetMaxResults = clamped
+            }
+            UserDefaults.standard.set(clamped, forKey: Keys.magnetMaxResults)
+            if torrentMaxResults != clamped {
+                torrentMaxResults = clamped
             }
         }
     }
@@ -286,10 +332,6 @@ final class AppSettings {
         let legacyAPIKey = defaults.string(forKey: Keys.magnetAPIKey) ?? ""
         let legacyMax = defaults.integer(forKey: Keys.magnetMaxResults)
 
-        self.magnetMode = legacyMode
-        self.magnetEndpointURL = legacyURL
-        self.magnetAPIKey = legacyAPIKey
-
         // Stremio addon defaults to enabled with Torrentio base URL
         if defaults.object(forKey: Keys.stremioEnabled) != nil {
             self.stremioEnabled = defaults.bool(forKey: Keys.stremioEnabled)
@@ -299,28 +341,40 @@ final class AppSettings {
 
         let storedStremioURL = defaults.string(forKey: Keys.stremioAddonURL)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.stremioAddonURL = storedStremioURL.isEmpty ? Self.defaultTorrentioURL : storedStremioURL
+        let resolvedStremioURL = storedStremioURL.isEmpty ? Self.defaultTorrentioURL : storedStremioURL
+        self.stremioAddonURL = resolvedStremioURL
 
         let storedStremioName = defaults.string(forKey: Keys.stremioAddonName)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.stremioAddonName = storedStremioName.isEmpty ? "Torrentio" : storedStremioName
+        self.stremioAddonName = storedStremioName.isEmpty
+            ? Self.inferAddonDisplayName(from: resolvedStremioURL)
+            : storedStremioName
 
         // Migrate legacy Torznab settings seamlessly
+        let resolvedTorznabEnabled: Bool
         if defaults.object(forKey: Keys.torznabEnabled) != nil {
-            self.torznabEnabled = defaults.bool(forKey: Keys.torznabEnabled)
+            resolvedTorznabEnabled = defaults.bool(forKey: Keys.torznabEnabled)
         } else {
-            self.torznabEnabled = (legacyMode == .torznab && !legacyURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            resolvedTorznabEnabled = (legacyMode == .torznab && !legacyURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        self.torznabEnabled = resolvedTorznabEnabled
 
-        self.torznabEndpointURL = defaults.string(forKey: Keys.torznabEndpointURL) ?? legacyURL
-        self.torznabAPIKey = defaults.string(forKey: Keys.torznabAPIKey) ?? legacyAPIKey
+        let resolvedTorznabURL = defaults.string(forKey: Keys.torznabEndpointURL) ?? legacyURL
+        let resolvedTorznabKey = defaults.string(forKey: Keys.torznabAPIKey) ?? legacyAPIKey
+        self.torznabEndpointURL = resolvedTorznabURL
+        self.torznabAPIKey = resolvedTorznabKey
+
+        // Keep legacy mirrors strictly synchronized with resolved Torznab settings
+        self.magnetMode = resolvedTorznabEnabled ? .torznab : .disabled
+        self.magnetEndpointURL = resolvedTorznabURL
+        self.magnetAPIKey = resolvedTorznabKey
 
         let storedMax = defaults.integer(forKey: Keys.torrentMaxResults)
         let resolvedMax: Int
-        if storedMax > 0 {
+        if storedMax >= 5 {
             resolvedMax = min(50, max(5, storedMax))
-        } else if legacyMax > 10 {
-            resolvedMax = min(50, max(25, legacyMax))
+        } else if legacyMax >= 5 {
+            resolvedMax = min(50, max(5, legacyMax))
         } else {
             resolvedMax = 30
         }
@@ -329,11 +383,32 @@ final class AppSettings {
         self.hasSeededInitialCatalog = defaults.bool(forKey: Keys.hasSeededInitialCatalog)
     }
 
+    static func inferAddonDisplayName(from rawURL: String) -> String {
+        let normalized = StremioAddonService.normalizeAddonBaseURL(rawURL)
+        guard let host = URLComponents(string: normalized)?.host?.lowercased(), !host.isEmpty else {
+            return "Torrentio"
+        }
+        if host.contains("torrentio") { return "Torrentio" }
+        if host.contains("comet") { return "Comet" }
+        if host.contains("mediafusion") { return "MediaFusion" }
+        if host.contains("knightcrawler") { return "KnightCrawler" }
+        if host.contains("annatar") { return "Annatar" }
+        if host.contains("jackettio") { return "Jackettio" }
+
+        let parts = host.split(separator: ".").map(String.init)
+        if let meaningful = parts.first(where: { $0 != "www" && $0 != "stremio" && $0 != "addon" && $0.count >= 2 }) {
+            return meaningful.prefix(1).uppercased() + meaningful.dropFirst()
+        }
+        return "Stremio"
+    }
+
     var dualTorrentConfiguration: DualTorrentConfiguration {
-        DualTorrentConfiguration(
+        let trimmedURL = stremioAddonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = stremioAddonName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DualTorrentConfiguration(
             stremioEnabled: stremioEnabled,
-            stremioAddonURL: stremioAddonURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            stremioAddonName: stremioAddonName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Torrentio" : stremioAddonName.trimmingCharacters(in: .whitespacesAndNewlines),
+            stremioAddonURL: trimmedURL,
+            stremioAddonName: trimmedName.isEmpty ? Self.inferAddonDisplayName(from: trimmedURL) : trimmedName,
             torznabEnabled: torznabEnabled,
             torznabEndpointURL: torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines),
             torznabAPIKey: torznabAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -343,7 +418,7 @@ final class AppSettings {
 
     var magnetConfiguration: MagnetIndexerConfiguration {
         MagnetIndexerConfiguration(
-            mode: torznabEnabled ? .torznab : (magnetMode == .customJSON ? .customJSON : .disabled),
+            mode: torznabEnabled ? .torznab : .disabled,
             endpointURL: torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines),
             apiKey: torznabAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
             maxResults: torrentMaxResults

@@ -96,11 +96,7 @@ struct MediaTypeBadge: View {
         .padding(.horizontal, compact ? 6 : 8)
         .padding(.vertical, compact ? 2.5 : 3.5)
         .background(
-            Color.black.opacity(compact ? 0.68 : 0.0),
-            in: Capsule(style: .continuous)
-        )
-        .background(
-            AppTheme.surfaceTertiary.opacity(compact ? 0.70 : 1.0),
+            compact ? Color.black.opacity(0.76) : AppTheme.surfaceTertiary,
             in: Capsule(style: .continuous)
         )
         .lineLimit(1)
@@ -194,6 +190,7 @@ struct ProviderIconBadge: View {
     var cornerRadius: CGFloat = 4.5
 
     @State private var logoImage: UIImage?
+    @State private var loadedURL: String = ""
 
     private var resolvedLogoURL: String {
         let stored = (provider.logoURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -202,9 +199,12 @@ struct ProviderIconBadge: View {
     }
 
     private var resolvedLogo: UIImage? {
-        if let logoImage { return logoImage }
-        guard !resolvedLogoURL.isEmpty else { return nil }
-        return ImageCacheService.shared.cachedMemoryImage(for: resolvedLogoURL)
+        let target = resolvedLogoURL
+        guard !target.isEmpty else { return nil }
+        if let logoImage, loadedURL == target {
+            return logoImage
+        }
+        return ImageCacheService.shared.cachedMemoryImage(for: target)
     }
 
     var body: some View {
@@ -238,13 +238,23 @@ struct ProviderIconBadge: View {
         .accessibilityLabel(provider.name)
         .task(id: resolvedLogoURL) {
             let target = resolvedLogoURL
-            guard !target.isEmpty else { return }
+            guard !target.isEmpty else {
+                logoImage = nil
+                loadedURL = ""
+                return
+            }
             if let cached = ImageCacheService.shared.cachedMemoryImage(for: target) {
                 logoImage = cached
+                loadedURL = target
                 return
+            }
+            if loadedURL != target {
+                logoImage = nil
+                loadedURL = ""
             }
             if let fetched = await ImageCacheService.shared.image(for: target), !Task.isCancelled {
                 logoImage = fetched
+                loadedURL = target
             }
         }
     }

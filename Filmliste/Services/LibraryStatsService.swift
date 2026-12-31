@@ -90,7 +90,7 @@ enum LibraryStatsService {
             ? Int((Double(watchedCount) / Double(totalCount) * 100.0).rounded())
             : 0
 
-        let totalWatchedMinutes = allItems.reduce(0) { partial, item in
+        let totalWatchedMinutes = watchedItems.reduce(0) { partial, item in
             partial + watchedMinutes(for: item)
         }
 
@@ -133,22 +133,8 @@ enum LibraryStatsService {
     }
 
     static func watchedMinutes(for item: Movie) -> Int {
-        if !item.isSeries {
-            return item.isWatched ? max(0, item.runtimeMinutes) : 0
-        }
-        let perEpisode = item.runtimeMinutes > 0 ? item.runtimeMinutes : 45
-        let regularSeasons = item.seasons.filter { $0.number > 0 }
-        let seasonEpisodeSum = regularSeasons.reduce(0) { $0 + $1.episodeCount }
-        if item.isWatched {
-            let totalEpisodes = max(item.numberOfEpisodes, seasonEpisodeSum, 1)
-            return perEpisode * totalEpisodes
-        }
-        let watchedSet = item.watchedSeasons
-        guard !watchedSet.isEmpty else { return 0 }
-        let completedEpisodes = regularSeasons
-            .filter { watchedSet.contains($0.number) }
-            .reduce(0) { $0 + $1.episodeCount }
-        return perEpisode * completedEpisodes
+        guard item.isWatched else { return 0 }
+        return max(0, item.totalRuntimeMinutes)
     }
 
     private static func computeTopGenres(from subset: [Movie]) -> [GenreStat] {

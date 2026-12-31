@@ -242,11 +242,32 @@ struct IndexedMediaDraft: Codable, Hashable, Sendable, Identifiable {
 
 // MARK: - Sample Movies, Offline Catalog & Migrations
 enum SampleMovies {
+    private static let dataMigrationVersionKey = "ftw.dataMigrationVersion"
+    private static let currentDataMigrationVersion = 3
+
     // MARK: - Legacy Migration (v1 5-star -> v2 10-point, v2 estimated IMDb -> honest tmdbRating, fast filter keys)
     @MainActor
     static func migrateLegacyRatingsIfNeeded(context: ModelContext) {
+        let defaults = UserDefaults.standard
+        guard defaults.integer(forKey: dataMigrationVersionKey) < currentDataMigrationVersion else {
+            return
+        }
+
         let descriptor = FetchDescriptor<Movie>()
-        guard let allMovies = try? context.fetch(descriptor), !allMovies.isEmpty else { return }
+        guard let allMovies = try? context.fetch(descriptor) else { return }
+        if allMovies.isEmpty {
+            defaults.set(currentDataMigrationVersion, forKey: dataMigrationVersionKey)
+            return
+        }
+
+        let demoPlaceholderHashes: Set<String> = [
+            "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "b2c3d4e5f60718293a4b5c6d7e8f901234567891",
+            "c3d4e5f60718293a4b5c6d7e8f90123456789102",
+            "d4e5f60718293a4b5c6d7e8f9012345678910213",
+            "e5f60718293a4b5c6d7e8f901234567891021324",
+            "f60718293a4b5c6d7e8f90123456789102132435"
+        ]
 
         var didMutate = false
         for movie in allMovies {
@@ -269,14 +290,6 @@ enum SampleMovies {
             }
 
             // Remove legacy demo placeholder magnet links so real Stremio/Torznab results are fetched cleanly
-            let demoPlaceholderHashes: Set<String> = [
-                "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-                "b2c3d4e5f60718293a4b5c6d7e8f901234567891",
-                "c3d4e5f60718293a4b5c6d7e8f90123456789102",
-                "d4e5f60718293a4b5c6d7e8f9012345678910213",
-                "e5f60718293a4b5c6d7e8f901234567891021324",
-                "f60718293a4b5c6d7e8f90123456789102132435"
-            ]
             let existingMagnets = movie.magnetLinks
             let filteredMagnets = existingMagnets.filter { item in
                 guard let hash = item.infoHash?.lowercased() else { return true }
@@ -301,8 +314,8 @@ enum SampleMovies {
                 didMutate = true
             }
 
-            if movie.genreKey.isEmpty {
-                let decodedGenres = (try? JSONDecoder().decode([String].self, from: movie.genresData)) ?? []
+            if movie.genreKey.isEmpty && !movie.genresData.isEmpty {
+                let decodedGenres = movie.genres
                 if !decodedGenres.isEmpty {
                     movie.genres = decodedGenres
                     didMutate = true
@@ -323,12 +336,12 @@ enum SampleMovies {
         if didMutate {
             try? context.save()
         }
+        defaults.set(currentDataMigrationVersion, forKey: dataMigrationVersionKey)
     }
 
     // MARK: - Initial Seed Data (First Launch)
     @MainActor
     static func seedIfNeeded(context: ModelContext, settings: AppSettings) {
-        migrateLegacyRatingsIfNeeded(context: context)
         guard !settings.hasSeededInitialCatalog else { return }
 
         // Avoid duplicating if store already contains entries

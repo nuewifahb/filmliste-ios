@@ -39,15 +39,24 @@ enum StremioAddonError: LocalizedError {
     case malformedPayload
 
     var errorDescription: String? {
+        let isEN = UserDefaults.standard.string(forKey: "filmliste.appLanguage") == "en"
         switch self {
         case .invalidAddonURL:
-            return "Invalid Stremio addon URL."
+            return isEN
+                ? "Invalid Stremio addon URL."
+                : "Ungültige Stremio-Addon-URL."
         case .missingIMDbID:
-            return "Missing IMDb ID (tt...) for Stremio addon lookup."
+            return isEN
+                ? "Missing IMDb ID (tt…) for Stremio lookup."
+                : "Keine IMDb-ID (tt…) für Stremio-Abfrage gefunden."
         case .badHTTPStatus(let code):
-            return "Stremio addon returned HTTP \(code)."
+            return isEN
+                ? "Stremio addon returned HTTP \(code)."
+                : "Stremio-Addon antwortete mit HTTP \(code)."
         case .malformedPayload:
-            return "Could not decode Stremio addon response."
+            return isEN
+                ? "Could not decode Stremio addon response."
+                : "Stremio-Addon-Antwort konnte nicht gelesen werden."
         }
     }
 }
@@ -65,15 +74,40 @@ struct StremioAddonService: Sendable {
         "udp://exodus.desync.com:6969/announce"
     ]
 
-    private var session: URLSession {
+    private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 15
         return URLSession(configuration: cfg)
-    }
+    }()
+
+    private static let regexURLInfoHashPath = try! NSRegularExpression(
+        pattern: #"/([A-Fa-f0-9]{40})(?:/|$|\?)"#,
+        options: [.caseInsensitive]
+    )
+    private static let regexSeeders = try! NSRegularExpression(
+        pattern: #"(?:👤|🌱|👥)\s*([0-9]+(?:[.,][0-9]+)?\s*[kKmM]?)"#,
+        options: []
+    )
+    private static let regexEmojiSize = try! NSRegularExpression(
+        pattern: #"(?:💾|📦)\s*([0-9]+(?:[.,][0-9]+)?\s*(?:TB|TiB|GB|GiB|MB|MiB|KB|KiB))"#,
+        options: [.caseInsensitive]
+    )
+    private static let regexPlainSize = try! NSRegularExpression(
+        pattern: #"\b([0-9]+(?:\.[0-9]+)?\s*(?:TB|TiB|GB|GiB|MB|MiB))\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let regexProvider = try! NSRegularExpression(
+        pattern: #"(?:⚙️|⚙|🔗|🔎)\s*([^\n👤💾📦⚙️⚙🔗🔎|]+)"#,
+        options: []
+    )
+    private static let regexShortEpisodeFilenameStub = try! NSRegularExpression(
+        pattern: #"^(?:s\d{1,2}[._ -]?e\d{1,3}|e?\d{1,3}|ep(?:isode)?[._ -]*\d{1,3})$"#,
+        options: [.caseInsensitive]
+    )
 
     // MARK: - Smart URL Normalization
-    /// Converts `stremio://` -> `https://`, ensures scheme, strips `/manifest.json`, `/configure`, query/fragment on manifest, and trailing slashes.
+    /// Converts `stremio://` -> `https://`, ensures scheme, strips query/fragment, `/manifest.json`, `/configure`, and trailing slashes.
     static func normalizeAddonBaseURL(_ raw: String) -> String {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return "" }
@@ -84,20 +118,14 @@ struct StremioAddonService: Sendable {
             cleaned = "https://" + cleaned
         }
 
-        // Remove fragment
+        // Remove fragment and query string before appending Stremio paths
         if let hashIdx = cleaned.firstIndex(of: "#") {
             cleaned = String(cleaned[..<hashIdx])
         }
-
-        // Strip trailing query string if attached to manifest.json
         if let qIdx = cleaned.firstIndex(of: "?") {
-            let beforeQ = String(cleaned[..<qIdx])
-            if beforeQ.lowercased().hasSuffix("/manifest.json") || beforeQ.lowercased().hasSuffix("/configure") {
-                cleaned = beforeQ
-            }
+            cleaned = String(cleaned[..<qIdx])
         }
 
-        // Trim trailing slashes repeatedly
         while cleaned.hasSuffix("/") {
             cleaned.removeLast()
         }
@@ -116,16 +144,72 @@ struct StremioAddonService: Sendable {
         return cleaned
     }
 
-    /// Encodes raw `|` and spaces in configured Torrentio filter segments so Foundation's `URL(string:)` succeeds reliably.
+    /// Safely constructs a Stremio endpoint URL, percent-encoding `|`, `[`, `]`, spaces, and non-ASCII path characters without double-encoding `%XX`.
     static func makeEndpointURL(baseURL: String, suffixPath: String) -> URL? {
         let normalized = normalizeAddonBaseURL(baseURL)
-        guard !normalized.isEmpty else { return nil }
+        guard !normalized.isEmpty,
+              let schemeRange = normalized.range(of: "://") else {
+            return nil
+        }
 
-        let safeBase = normalized
-            .replacingOccurrences(of: "|", with: "%7C")
-            .replacingOccurrences(of: " ", with: "%20")
+        let afterScheme = normalized[schemeRange.upperBound...]
+        let authority: String
+        let basePath: String
+        if let slashIdx = afterScheme.firstIndex(of: "/") {
+            authority = String(normalized[..<slashIdx])
+            basePath = String(normalized[slashIdx...])
+        } else {
+            authority = normalized
+            basePath = ""
+        }
+
         let cleanSuffix = suffixPath.hasPrefix("/") ? suffixPath : "/\(suffixPath)"
-        return URL(string: safeBase + cleanSuffix)
+        let encodedPath = percentEncodePathPreservingEscapes(basePath + cleanSuffix)
+        return URL(string: authority + encodedPath)
+    }
+
+    private static func percentEncodePathPreservingEscapes(_ rawPath: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "|[]\"<>\\^`{}")
+
+        let utf8 = Array(rawPath.utf8)
+        var result = ""
+        result.reserveCapacity(utf8.count + 16)
+
+        var i = 0
+        while i < utf8.count {
+            let byte = utf8[i]
+            // Preserve existing valid %XX escapes verbatim
+            if byte == UInt8(ascii: "%"),
+               i + 2 < utf8.count,
+               isASCIIHex(utf8[i + 1]),
+               isASCIIHex(utf8[i + 2]) {
+                result.append("%")
+                result.append(Character(UnicodeScalar(utf8[i + 1])))
+                result.append(Character(UnicodeScalar(utf8[i + 2])))
+                i += 3
+                continue
+            }
+
+            if byte < 0x80 {
+                let scalar = UnicodeScalar(byte)
+                if allowed.contains(scalar) {
+                    result.append(Character(scalar))
+                } else {
+                    result.append(String(format: "%%%02X", byte))
+                }
+            } else {
+                result.append(String(format: "%%%02X", byte))
+            }
+            i += 1
+        }
+        return result
+    }
+
+    private static func isASCIIHex(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+            || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
     }
 
     // MARK: - Test Addon Manifest
@@ -138,7 +222,7 @@ struct StremioAddonService: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw StremioAddonError.badHTTPStatus(http.statusCode)
         }
@@ -186,7 +270,7 @@ struct StremioAddonService: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw StremioAddonError.badHTTPStatus(http.statusCode)
         }
@@ -206,10 +290,7 @@ struct StremioAddonService: Sendable {
                 continue
             }
 
-            let detailText = [stream.title, stream.description]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
+            let detailText = Self.combineUniqueDetailText(title: stream.title, description: stream.description)
 
             let releaseTitle = Self.extractReleaseTitle(
                 filenameHint: stream.behaviorHints?.filename,
@@ -243,16 +324,18 @@ struct StremioAddonService: Sendable {
                 trackers: trackers
             )
 
-            let rawMeta = [stream.name, detailText, stream.behaviorHints?.filename]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
+            let rawMeta = Self.buildRawMetadataText(
+                streamName: stream.name,
+                detailText: detailText,
+                filenameHint: stream.behaviorHints?.filename
+            )
 
             let quality = ReleaseNameParser.parse(rawMeta).resolution ?? "HD"
+            let fileIdxSuffix = stream.fileIdx.map { "-\($0)" } ?? ""
 
             items.append(
                 MagnetLinkItem(
-                    id: "\(infoHash.lowercased())-\(episodeTag ?? "m")",
+                    id: "\(infoHash.lowercased())-\(episodeTag ?? "m")\(fileIdxSuffix)",
                     title: releaseTitle,
                     magnetURI: magnetURI,
                     quality: quality,
@@ -269,31 +352,74 @@ struct StremioAddonService: Sendable {
                     rawMetadataText: rawMeta
                 )
             )
+
+            // Slice in Stremio's native order for 1:1 parity with Stremio
+            if items.count >= max(1, maxResults) {
+                break
+            }
         }
 
-        let sorted = MagnetSortOption.bestQuality.sort(items)
-        return Array(sorted.prefix(max(1, maxResults)))
+        return items
     }
 
     // MARK: - Field Extraction Helpers
+    private static func combineUniqueDetailText(title: String?, description: String?) -> String {
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if cleanTitle.isEmpty { return cleanDesc }
+        if cleanDesc.isEmpty { return cleanTitle }
+        if cleanTitle.caseInsensitiveCompare(cleanDesc) == .orderedSame {
+            return cleanTitle
+        }
+        if cleanDesc.localizedCaseInsensitiveContains(cleanTitle) {
+            return cleanDesc
+        }
+        if cleanTitle.localizedCaseInsensitiveContains(cleanDesc) {
+            return cleanTitle
+        }
+        return "\(cleanTitle)\n\(cleanDesc)"
+    }
+
+    private static func buildRawMetadataText(
+        streamName: String?,
+        detailText: String,
+        filenameHint: String?
+    ) -> String {
+        var parts: [String] = []
+        if let name = streamName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            parts.append(name)
+        }
+        if !detailText.isEmpty {
+            parts.append(detailText)
+        }
+        if let hint = filenameHint?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hint.isEmpty,
+           !detailText.localizedCaseInsensitiveContains(hint) {
+            parts.append(hint)
+        }
+        return parts.joined(separator: "\n")
+    }
+
     private static func extractInfoHash(from stream: StremioStreamDTO) -> String? {
         if let hash = stream.infoHash?.trimmingCharacters(in: .whitespacesAndNewlines),
            MagnetURIBuilder.isValidInfoHash(hash) {
             return hash.lowercased()
         }
 
-        if let magnet = stream.magnet?.trimmingCharacters(in: .whitespacesAndNewlines),
-           let range = magnet.lowercased().range(of: "urn:btih:") {
-            let tail = magnet[range.upperBound...]
-            let candidate = String(tail.prefix { $0.isLetter || $0.isNumber })
-            if MagnetURIBuilder.isValidInfoHash(candidate) {
-                return candidate.lowercased()
+        for uriCandidate in [stream.magnet, stream.url] {
+            if let uri = uriCandidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let range = uri.lowercased().range(of: "urn:btih:") {
+                let tail = uri[range.upperBound...]
+                let candidate = String(tail.prefix { $0.isLetter || $0.isNumber })
+                if MagnetURIBuilder.isValidInfoHash(candidate) {
+                    return candidate.lowercased()
+                }
             }
         }
 
-        // Some Torrentio Real-Debrid/proxy streams expose the 40-char hex hash inside stream.url
         if let urlStr = stream.url,
-           let hash = firstRegexGroup(pattern: #"/([A-Fa-f0-9]{40})(?:/|$|\?)"#, in: urlStr),
+           let hash = firstRegexGroup(of: regexURLInfoHashPath, in: urlStr),
            MagnetURIBuilder.isValidInfoHash(hash) {
             return hash.lowercased()
         }
@@ -306,40 +432,51 @@ struct StremioAddonService: Sendable {
         detailText: String,
         fallbackName: String?
     ) -> String {
-        if let hint = filenameHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            return hint.replacingOccurrences(of: "\n", with: " ")
-        }
-
         let lines = detailText
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        // Collect title lines before the emoji metadata row
         let metadataMarkers = ["👤", "💾", "⚙️", "⚙", "🌱", "📦", "👥"]
         var titleLines: [String] = []
         for line in lines {
             if metadataMarkers.contains(where: { line.contains($0) }) {
                 break
             }
-            // Skip standalone short flag-only lines when we already have a release title
             if !titleLines.isEmpty && line.count <= 12 && !line.contains(".") {
                 continue
             }
             titleLines.append(line)
         }
 
-        if let best = titleLines.first(where: {
+        let bestDetailLine: String? = titleLines.first(where: {
             let lower = $0.lowercased()
             return lower.contains("2160p") || lower.contains("1080p") || lower.contains("720p")
                 || lower.contains("bluray") || lower.contains("web-dl") || lower.contains("webrip")
                 || lower.contains("remux") || lower.contains("x265") || lower.contains("x264")
-        }) {
-            return best
+        }) ?? titleLines.first
+
+        if let rawHint = filenameHint?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHint.isEmpty {
+            let cleanHint = (rawHint as NSString).lastPathComponent
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let stem = (cleanHint as NSString).deletingPathExtension
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let stemRange = NSRange(stem.startIndex..<stem.endIndex, in: stem)
+            let isEpisodeStub = stem.count < 14
+                || regexShortEpisodeFilenameStub.firstMatch(in: stem, options: [], range: stemRange) != nil
+
+            // Do not prefer short season-pack episode stubs like "01.mkv" or "S01E01.mkv" when detailText has the full release title
+            if isEpisodeStub, let detail = bestDetailLine, detail.count > cleanHint.count {
+                return detail
+            }
+            if !cleanHint.isEmpty {
+                return cleanHint
+            }
         }
 
-        if let first = titleLines.first, !first.isEmpty {
-            return first
+        if let bestDetailLine, !bestDetailLine.isEmpty {
+            return bestDetailLine
         }
 
         if let fallback = fallbackName?.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines),
@@ -351,18 +488,29 @@ struct StremioAddonService: Sendable {
     }
 
     private static func parseSeeders(in text: String) -> Int? {
-        guard let raw = firstRegexGroup(pattern: #"(?:👤|🌱|👥)\s*([0-9][0-9.,]*)"#, in: text) else {
+        guard let raw = firstRegexGroup(of: regexSeeders, in: text) else {
             return nil
         }
-        let digitsOnly = raw.filter { $0.isNumber }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let lower = trimmed.lowercased()
+        if lower.hasSuffix("k") || lower.hasSuffix("m") {
+            let multiplier: Double = lower.hasSuffix("m") ? 1_000_000.0 : 1_000.0
+            let numberPart = String(lower.dropLast())
+                .trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: ",", with: ".")
+            if let value = Double(numberPart), value >= 0 {
+                return Int((value * multiplier).rounded())
+            }
+        }
+
+        let digitsOnly = trimmed.filter { $0.isNumber }
         return Int(digitsOnly)
     }
 
     private static func parseSize(detailText: String, videoSizeBytes: Int64?) -> (formatted: String, bytes: Int64) {
-        if let rawSize = firstRegexGroup(
-            pattern: #"(?:💾|📦)\s*([0-9]+(?:[.,][0-9]+)?\s*(?:TB|TiB|GB|GiB|MB|MiB|KB|KiB))"#,
-            in: detailText
-        ) {
+        if let rawSize = firstRegexGroup(of: regexEmojiSize, in: detailText) {
             let normalized = rawSize.replacingOccurrences(of: ",", with: ".")
             let parsedBytes = MagnetURIBuilder.parseSize(normalized)
             if parsedBytes > 0 {
@@ -375,11 +523,7 @@ struct StremioAddonService: Sendable {
             return (MagnetURIBuilder.formatBytes(videoSizeBytes), videoSizeBytes)
         }
 
-        // Unmarked fallback size regex (e.g. "24.2 GB")
-        if let plain = firstRegexGroup(
-            pattern: #"\b([0-9]+(?:\.[0-9]+)?\s*(?:TB|TiB|GB|GiB|MB|MiB))\b"#,
-            in: detailText
-        ) {
+        if let plain = firstRegexGroup(of: regexPlainSize, in: detailText) {
             let parsedBytes = MagnetURIBuilder.parseSize(plain)
             if parsedBytes > 0 {
                 return (MagnetURIBuilder.formatBytes(parsedBytes), parsedBytes)
@@ -390,10 +534,7 @@ struct StremioAddonService: Sendable {
     }
 
     private static func parseProvider(in text: String) -> String? {
-        guard let raw = firstRegexGroup(
-            pattern: #"(?:⚙️|⚙|🔗|🔎)\s*([^\n👤💾📦⚙️⚙🔗🔎|]+)"#,
-            in: text
-        ) else {
+        guard let raw = firstRegexGroup(of: regexProvider, in: text) else {
             return nil
         }
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -449,13 +590,11 @@ struct StremioAddonService: Sendable {
         return trackers
     }
 
-    private static func firstRegexGroup(pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
+    private static func firstRegexGroup(of regex: NSRegularExpression, in text: String) -> String? {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.firstMatch(in: text, options: [], range: range),
               match.numberOfRanges > 1,
+              match.range(at: 1).location != NSNotFound,
               let swiftRange = Range(match.range(at: 1), in: text) else {
             return nil
         }

@@ -1,41 +1,89 @@
 import SwiftUI
 import SwiftData
 
+@MainActor
+private enum WatchedDateFormatters {
+    static func monthYear(for language: AppLanguage) -> DateFormatter {
+        language == .en ? monthYearEN : monthYearDE
+    }
+
+    static func shortDate(for language: AppLanguage) -> DateFormatter {
+        language == .en ? shortDateEN : shortDateDE
+    }
+
+    private static let monthYearDE: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = AppLanguage.de.locale
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+
+    private static let monthYearEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = AppLanguage.en.locale
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+
+    private static let shortDateDE: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = AppLanguage.de.locale
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+
+    private static let shortDateEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = AppLanguage.en.locale
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+}
+
 struct WatchedView: View {
     @Query(sort: \Movie.addedAt, order: .reverse) private var allItems: [Movie]
 
     @AppStorage(AppSettings.StorageKeys.watchedSort)
     private var sortRaw: String = WatchedSort.date.rawValue
 
-    @Namespace private var zoomNamespace
-
     @State private var mediaTypeFilter: MediaTypeFilter = .all
     @State private var searchQuery: String = ""
+    @State private var cachedStats: LibraryStatsSnapshot?
+    @State private var cachedStatsSignature: Int = 0
 
     private var currentSort: WatchedSort {
         WatchedSort(rawValue: sortRaw) ?? .date
     }
 
-    private var stats: LibraryStatsSnapshot {
-        LibraryStatsService.compute(from: allItems)
-    }
-
-    private var watchedItems: [Movie] {
-        allItems.filter { $0.isWatched }
-    }
-
-    private var filteredItems: [Movie] {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return watchedItems.filter { item in
-            guard mediaTypeFilter.matches(item.mediaType) else { return false }
-            if !trimmed.isEmpty {
-                let matches = item.title.localizedCaseInsensitiveContains(trimmed)
-                    || item.originalTitle.localizedCaseInsensitiveContains(trimmed)
-                    || item.userComment.localizedCaseInsensitiveContains(trimmed)
-                guard matches else { return false }
-            }
-            return true
+    private var statsSignature: Int {
+        var hasher = Hasher()
+        hasher.combine(allItems.count)
+        for item in allItems {
+            hasher.combine(item.id)
+            hasher.combine(item.isWatched)
+            hasher.combine(item.isWatchlist)
+            hasher.combine(item.userRating)
+            hasher.combine(item.runtimeMinutes)
+            hasher.combine(item.numberOfEpisodes)
+            hasher.combine(item.watchedSeasonsData.count)
         }
+        return hasher.finalize()
+    }
+
+    private var resolvedStats: LibraryStatsSnapshot {
+        if let cachedStats, cachedStatsSignature == statsSignature {
+            return cachedStats
+        }
+        return LibraryStatsService.compute(from: allItems)
+    }
+
+    private func refreshStatsCacheIfNeeded() {
+        let sig = statsSignature
+        guard cachedStats == nil || cachedStatsSignature != sig else { return }
+        cachedStats = LibraryStatsService.compute(from: allItems)
+        cachedStatsSignature = sig
     }
 
     private struct DiarySection: Identifiable {
@@ -45,16 +93,14 @@ struct WatchedView: View {
         let items: [Movie]
     }
 
-    private var dateSections: [DiarySection] {
+    private func buildDateSections(from items: [Movie], language: AppLanguage) -> [DiarySection] {
         let calendar = Calendar.current
-        let formatter = DateFormatter()
-        formatter.locale = AppSettings.shared.appLanguage.locale
-        formatter.dateFormat = "MMMM yyyy"
+        let formatter = WatchedDateFormatters.monthYear(for: language)
 
         var datedBuckets: [String: (title: String, sortDate: Date, items: [Movie])] = [:]
         var undatedItems: [Movie] = []
 
-        for item in filteredItems {
+        for item in items {
             guard let wDate = item.watchedDate else {
                 undatedItems.append(item)
                 continue
@@ -104,12 +150,12 @@ struct WatchedView: View {
         return result
     }
 
-    private var globallySortedItems: [Movie] {
+    private func sortGlobally(_ items: [Movie]) -> [Movie] {
         switch currentSort {
         case .date:
-            return filteredItems
+            return items
         case .myRating:
-            return filteredItems.sorted { lhs, rhs in
+            return items.sorted { lhs, rhs in
                 switch (lhs.userRating, rhs.userRating) {
                 case let (l?, r?):
                     return l == r
@@ -122,7 +168,7 @@ struct WatchedView: View {
                 }
             }
         case .imdb:
-            return filteredItems.sorted { lhs, rhs in
+            return items.sorted { lhs, rhs in
                 let l = lhs.verifiedIMDbRating ?? lhs.displayTMDBRating
                 let r = rhs.verifiedIMDbRating ?? rhs.displayTMDBRating
                 switch (l, r) {
@@ -137,22 +183,27 @@ struct WatchedView: View {
                 }
             }
         case .title:
-            return filteredItems.sorted {
+            return items.sorted {
                 $0.title.localizedStandardCompare($1.title) == .orderedAscending
             }
         }
     }
 
-    private func formatRowDate(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.locale = AppSettings.shared.appLanguage.locale
-        df.dateStyle = .short
-        df.timeStyle = .none
-        return df.string(from: date)
-    }
-
     var body: some View {
-        let snapshot = stats
+        let language = AppSettings.shared.appLanguage
+        let snapshot = resolvedStats
+        let watchedItems = allItems.filter { $0.isWatched }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredItems = watchedItems.filter { item in
+            guard mediaTypeFilter.matches(item.mediaType) else { return false }
+            if !trimmed.isEmpty {
+                let matches = item.title.localizedCaseInsensitiveContains(trimmed)
+                    || item.originalTitle.localizedCaseInsensitiveContains(trimmed)
+                    || item.userComment.localizedCaseInsensitiveContains(trimmed)
+                guard matches else { return false }
+            }
+            return true
+        }
 
         NavigationStack {
             ScrollView {
@@ -163,11 +214,12 @@ struct WatchedView: View {
                     mediaTypeFilterBar
 
                     if filteredItems.isEmpty {
-                        emptyWatchedState
+                        emptyWatchedState(hasAnyWatched: !watchedItems.isEmpty)
                             .padding(.top, 42)
                     } else if currentSort == .date {
+                        let sections = buildDateSections(from: filteredItems, language: language)
                         LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(dateSections) { section in
+                            ForEach(sections) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(section.title)
@@ -185,16 +237,17 @@ struct WatchedView: View {
 
                                     VStack(spacing: 10) {
                                         ForEach(section.items) { item in
-                                            watchedLinkRow(item)
+                                            watchedLinkRow(item, language: language)
                                         }
                                     }
                                 }
                             }
                         }
                     } else {
+                        let sorted = sortGlobally(filteredItems)
                         LazyVStack(spacing: 10) {
-                            ForEach(globallySortedItems) { item in
-                                watchedLinkRow(item)
+                            ForEach(sorted) { item in
+                                watchedLinkRow(item, language: language)
                             }
                         }
                     }
@@ -226,6 +279,12 @@ struct WatchedView: View {
                     }
                     .accessibilityLabel(L10n.sort)
                 }
+            }
+            .onAppear {
+                refreshStatsCacheIfNeeded()
+            }
+            .onChange(of: statsSignature) { _, _ in
+                refreshStatsCacheIfNeeded()
             }
         }
     }
@@ -299,26 +358,24 @@ struct WatchedView: View {
     }
 
     // MARK: - Row Builder
-    private func watchedLinkRow(_ item: Movie) -> some View {
-        let transitionID = "watched-\(item.id.uuidString)"
-        return NavigationLink {
+    private func watchedLinkRow(_ item: Movie, language: AppLanguage) -> some View {
+        NavigationLink {
             MediaDetailView(movie: item)
-                .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
         } label: {
-            watchedRow(item)
-                .matchedTransitionSource(id: transitionID, in: zoomNamespace)
+            watchedRow(item, language: language)
         }
         .buttonStyle(.plain)
     }
 
-    private func watchedRow(_ item: Movie) -> some View {
+    private func watchedRow(_ item: Movie, language: AppLanguage) -> some View {
         HStack(alignment: .center, spacing: 12) {
             CachedPosterView(
                 urlString: item.posterURL,
                 fallbackTitle: item.title,
                 cornerRadius: 8,
                 mediaType: item.mediaType,
-                showFallbackTitle: false
+                showFallbackTitle: false,
+                isCompact: true
             )
             .frame(width: 52, height: 78)
 
@@ -338,7 +395,7 @@ struct WatchedView: View {
                     Spacer(minLength: 4)
 
                     if let wDate = item.watchedDate {
-                        Text(formatRowDate(wDate))
+                        Text(WatchedDateFormatters.shortDate(for: language).string(from: wDate))
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(AppTheme.textTertiary)
@@ -388,17 +445,17 @@ struct WatchedView: View {
         .contentShape(Rectangle())
     }
 
-    private var emptyWatchedState: some View {
+    private func emptyWatchedState(hasAnyWatched: Bool) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(AppTheme.textTertiary)
 
-            Text(watchedItems.isEmpty ? L10n.watchedEmptyTitle : L10n.noMatches)
+            Text(hasAnyWatched ? L10n.noMatches : L10n.watchedEmptyTitle)
                 .font(.headline)
                 .foregroundStyle(AppTheme.textPrimary)
 
-            Text(watchedItems.isEmpty ? L10n.watchedEmptySubtitle : L10n.emptyFilterMessage)
+            Text(hasAnyWatched ? L10n.emptyFilterMessage : L10n.watchedEmptySubtitle)
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.textSecondary)
                 .multilineTextAlignment(.center)

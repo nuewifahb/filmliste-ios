@@ -93,18 +93,30 @@ struct TMDBSearchHit: Codable, Hashable, Sendable, Identifiable {
 
 // MARK: - TMDB Service Errors
 enum TMDBServiceError: LocalizedError {
+    case missingAPIKey
     case invalidURL
     case unauthorized
     case httpError(Int)
 
     var errorDescription: String? {
+        let isEN = UserDefaults.standard.string(forKey: "filmliste.appLanguage") == "en"
         switch self {
+        case .missingAPIKey:
+            return isEN
+                ? "Missing TMDB API key in Settings."
+                : "Kein TMDB API-Schlüssel in den Einstellungen hinterlegt."
         case .invalidURL:
-            return "Ungültige TMDB-Anfrage."
+            return isEN
+                ? "Invalid TMDB request URL."
+                : "Ungültige TMDB-Anfrage."
         case .unauthorized:
-            return "TMDB API-Schlüssel ungültig (HTTP 401)."
+            return isEN
+                ? "Invalid TMDB API key (HTTP 401)."
+                : "TMDB API-Schlüssel ungültig (HTTP 401)."
         case .httpError(let code):
-            return "TMDB-Serverfehler (HTTP \(code))."
+            return isEN
+                ? "TMDB server error (HTTP \(code))."
+                : "TMDB-Serverfehler (HTTP \(code))."
         }
     }
 }
@@ -116,11 +128,12 @@ struct TMDBService: Sendable {
     private let backdropBase = "https://image.tmdb.org/t/p/w780"
     private let logoBase = "https://image.tmdb.org/t/p/w154"
 
-    private var session: URLSession {
+    private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 20
         return URLSession(configuration: cfg)
-    }
+    }()
 
     // Static TMDB Movie + TV Genre ID -> German canonical name lookup
     private static let genreLookup: [Int: String] = [
@@ -241,11 +254,7 @@ struct TMDBService: Sendable {
             if let exact = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID && $0.mediaType == mediaType }) {
                 return exact
             }
-            if let byID = SampleMovies.fallbackCatalog.first(where: { $0.id == tmdbID }) {
-                return byID
-            }
-            return SampleMovies.fallbackCatalog.first(where: { $0.mediaType == mediaType })
-                ?? SampleMovies.fallbackCatalog[0]
+            throw TMDBServiceError.missingAPIKey
         }
 
         let cleanLang = Self.cleanLanguage(language)
@@ -528,7 +537,7 @@ struct TMDBService: Sendable {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if http.statusCode == 401 {
                 throw TMDBServiceError.unauthorized
@@ -711,7 +720,7 @@ struct TMDBService: Sendable {
         var req = URLRequest(url: url)
         req.timeoutInterval = 3.0
         do {
-            let (data, _) = try await session.data(for: req)
+            let (data, _) = try await Self.session.data(for: req)
             let dto = try JSONDecoder().decode(OMDbRatingDTO.self, from: data)
             if let str = dto.imdbRating, let val = Double(str), val > 0 {
                 return val

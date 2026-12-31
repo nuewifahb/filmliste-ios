@@ -1,27 +1,48 @@
 import UIKit
 
+@MainActor
 enum Haptics {
-    @MainActor
-    static func light() {
+    private static let lightGenerator: UIImpactFeedbackGenerator = {
         let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-    }
+        generator.prepare()
+        return generator
+    }()
 
-    @MainActor
-    static func medium() {
+    private static let mediumGenerator: UIImpactFeedbackGenerator = {
         let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
-    }
+        generator.prepare()
+        return generator
+    }()
 
-    @MainActor
-    static func selection() {
+    private static let selectionGenerator: UISelectionFeedbackGenerator = {
         let generator = UISelectionFeedbackGenerator()
-        generator.selectionChanged()
+        generator.prepare()
+        return generator
+    }()
+
+    private static let notificationGenerator: UINotificationFeedbackGenerator = {
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        return generator
+    }()
+
+    static func light() {
+        lightGenerator.impactOccurred()
+        lightGenerator.prepare()
     }
 
-    @MainActor
+    static func medium() {
+        mediumGenerator.impactOccurred()
+        mediumGenerator.prepare()
+    }
+
+    static func selection() {
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
+    }
+
     static func success() {
-        let generator = UINotificationFeedbackGenerator()
-        generator.notificationOccurred(.success)
+        notificationGenerator.notificationOccurred(.success)
+        notificationGenerator.prepare()
     }
 }

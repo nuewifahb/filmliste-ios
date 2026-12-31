@@ -302,7 +302,6 @@ enum L10n {
     }
 
     // MARK: Magnet & Torrent Links
-    static var magnetLinks: String { t("Torrents", "Torrents") }
     static var torrentsHeader: String { "Torrents" }
     static var episodePickerLabel: String { "Episode" }
     static var prevEpisodeA11y: String { t("Vorherige Episode", "Previous Episode") }
@@ -316,8 +315,14 @@ enum L10n {
         t("Für diesen Release ist keine .torrent-Datei im Cache hinterlegt. Nutze «Kopieren» oder «iTorrent» mit dem Magnet-Link.",
           "No cached .torrent file was found for this release. Use Copy or iTorrent with the Magnet link.")
     }
+    static var iTorrentNotInstalledTitle: String { t("iTorrent nicht installiert", "iTorrent Not Installed") }
+    static var iTorrentNotInstalledMessage: String {
+        t("Keine App für magnet:-Links gefunden. Der Magnet-Link wurde in die Zwischenablage kopiert.",
+          "No app is installed to open magnet: links. The Magnet link has been copied to your clipboard.")
+    }
     static var hideZeroSeeders: String { t("Ohne 0 Seeder", "Hide 0 Seeders") }
     static var packComplete: String { t("Komplett", "Complete") }
+    static var magnetSortDefault: String { t("Standard", "Default") }
     static var magnetSortBest: String { t("Beste Qualität", "Best Quality") }
     static var magnetSortSeeders: String { t("Meiste Seeder", "Most Seeders") }
     static var magnetSortSize: String { t("Grösse", "Size") }
@@ -331,7 +336,6 @@ enum L10n {
         t("Filter anpassen oder neu laden.", "Adjust filters or reload.")
     }
     static var copyMagnetURI: String { t("Magnet-URI kopieren", "Copy Magnet URI") }
-    static var openMagnetLink: String { t("In iTorrent öffnen", "Open in iTorrent") }
     static var deleteMagnetLink: String { t("Torrent löschen", "Delete Torrent") }
     static var addMagnetTitle: String { t("Magnet hinzufügen", "Add Magnet") }
     static var magnetInputHeader: String { t("Magnet-URI / Info-Hash", "Magnet URI / Info Hash") }
@@ -414,7 +418,6 @@ enum L10n {
           "Yellow IMDb badges appear only with verified OMDb scores. Otherwise TMDB ratings are shown.")
     }
 
-    static var sectionMagnetIndexer: String { t("Torrent-Quellen", "Torrent Sources") }
     static var sectionTorrentSources: String { t("Torrent-Quellen", "Torrent Sources") }
     static var stremioAddonToggle: String { t("Stremio-Addon (Torrentio)", "Stremio Addon (Torrentio)") }
     static var stremioURLFieldLabel: String { t("Addon-URL", "Addon URL") }
@@ -426,16 +429,17 @@ enum L10n {
         t("Stremio-Addons (z. B. Torrentio) und Torznab lassen sich einzeln oder parallel nutzen. Duplikate werden per Info-Hash zusammengeführt.",
           "Use Stremio addons (e.g. Torrentio) and Torznab individually or together. Duplicates are merged by infoHash.")
     }
-    static var modeLabel: String { t("Modus", "Mode") }
+    static var atsSecureConnectionHint: String {
+        t("iOS blockiert unverschlüsseltes HTTP ausserhalb des lokalen LANs (z. B. Tailscale 100.x). Nutze HTTPS (z. B. tailscale serve --https) oder eine lokale LAN-Adresse (192.168.x.x / .local).",
+          "iOS blocks plain HTTP outside your local LAN (e.g. Tailscale 100.x). Use HTTPS (e.g. tailscale serve --https) or a local LAN IP (192.168.x.x / .local).")
+    }
+    static var emptyMarkdownFileMessage: String {
+        t("Leere Markdown-Datei.", "Empty Markdown file.")
+    }
     static var endpointLabel: String { t("Endpoint-URL", "Endpoint URL") }
     static var apiKeyOptional: String { t("API-Key (optional)", "API Key (optional)") }
     static var maxResults: String { t("Max. Treffer", "Max Results") }
-    static var testIndexer: String { t("Indexer testen", "Test Indexer") }
     static var refreshAllLibrary: String { t("Bibliothek aktualisieren", "Refresh All Metadata") }
-    static var indexerFooter: String {
-        t("Stremio-Addons (z. B. Torrentio) und Torznab lassen sich einzeln oder parallel nutzen. Duplikate werden per Info-Hash zusammengeführt.",
-          "Use Stremio addons (e.g. Torrentio) and Torznab individually or together. Duplicates are merged by infoHash.")
-    }
 
     static var sectionStorage: String { t("Speicher", "Storage") }
     static var posterCache: String { t("Poster-Cache", "Poster Cache") }

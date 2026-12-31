@@ -31,7 +31,7 @@ enum PreferredImportMediaType: String, CaseIterable, Sendable, Hashable, Identif
 
 // MARK: - Parsed Markdown Checklist Entry
 struct ParsedMarkdownEntry: Sendable, Hashable, Identifiable {
-    var id: String { "\(title.lowercased())|\(yearHint ?? 0)|\(isWatched)|\(userRating ?? -1)" }
+    let id: UUID
     var title: String
     var yearHint: Int?
     var isWatched: Bool
@@ -40,6 +40,7 @@ struct ParsedMarkdownEntry: Sendable, Hashable, Identifiable {
     var preferredType: PreferredImportMediaType
 
     init(
+        id: UUID = UUID(),
         title: String,
         yearHint: Int? = nil,
         isWatched: Bool,
@@ -47,6 +48,7 @@ struct ParsedMarkdownEntry: Sendable, Hashable, Identifiable {
         userComment: String = "",
         preferredType: PreferredImportMediaType = .auto
     ) {
+        self.id = id
         self.title = title
         self.yearHint = yearHint
         self.isWatched = isWatched
@@ -232,7 +234,7 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
         existing.title = title
         existing.originalTitle = originalTitle.isEmpty ? title : originalTitle
         existing.releaseYear = releaseYear > 0 ? releaseYear : existing.releaseYear
-        existing.endYear = endYear ?? existing.endYear
+        existing.endYear = endYear
         if runtimeMinutes > 0 { existing.runtimeMinutes = runtimeMinutes }
         if !overview.isEmpty { existing.overview = overview }
         if !posterURL.isEmpty { existing.posterURL = posterURL }
@@ -253,16 +255,17 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
         }
         existing.isWatchlist = isWatchlist
         existing.isWatched = isWatched
-        existing.watchedDate = watchedDate ?? existing.watchedDate
+        // Restore exact backup state for optional watchedDate, userRating, and userComment (including nil / empty "")
+        existing.watchedDate = watchedDate
         existing.isRewatch = isRewatch
         if let rawRating = userRating {
             let scaled = ratingScaleVersion < 2 ? (rawRating * 2.0) : rawRating
             existing.userRating = RatingFormatter.snap(scaled)
+        } else {
+            existing.userRating = nil
         }
         existing.ratingScaleVersion = 2
-        if !userComment.isEmpty {
-            existing.userComment = userComment
-        }
+        existing.userComment = userComment
         existing.isFavorite = isFavorite
         if !genres.isEmpty { existing.genres = genres }
         if !cast.isEmpty { existing.cast = cast }
@@ -270,9 +273,7 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
         if numberOfEpisodes > 0 { existing.numberOfEpisodes = numberOfEpisodes }
         if !seriesStatus.isEmpty { existing.seriesStatus = seriesStatus }
         if !seasons.isEmpty { existing.seasons = seasons }
-        if !watchedSeasons.isEmpty {
-            existing.watchedSeasons = existing.watchedSeasons.union(watchedSeasons)
-        }
+        existing.watchedSeasons = Set(watchedSeasons)
         if let trailerKey, !trailerKey.isEmpty {
             existing.trailerKey = trailerKey
         }
@@ -280,15 +281,7 @@ struct MovieBackupDTO: Codable, Hashable, Sendable, Identifiable {
             existing.streamingProviders = streamingProviders
         }
         if !magnetLinks.isEmpty {
-            var merged = existing.magnetLinks
-            var seen = Set(merged.map { ($0.infoHash ?? $0.id).lowercased() })
-            for m in magnetLinks where m.isValidMagnet {
-                let k = (m.infoHash ?? m.id).lowercased()
-                if seen.insert(k).inserted {
-                    merged.append(m)
-                }
-            }
-            existing.magnetLinks = merged
+            existing.magnetLinks = ConfigurableMagnetService.mergeAndDeduplicate(magnetLinks + existing.magnetLinks)
         }
         if let lastIndexedAt {
             existing.lastIndexedAt = lastIndexedAt
@@ -357,10 +350,27 @@ struct JSONBackupFileDocument: FileDocument {
 
 // MARK: - Backup & Markdown Checklist Service
 enum BackupAndMarkdownService {
+    private static let lineRegex = try! NSRegularExpression(
+        pattern: #"^\s*[-*]\s*\[([ xX])\]\s*(.+)$"#,
+        options: []
+    )
+    /// Matches any decimal rating `X/10` or `X.Y/10` (0.1..10.0) so values like `6.5/10` or `8.7/10` are cleanly extracted and snapped.
+    private static let ratingRegex = try! NSRegularExpression(
+        pattern: #"(?:^|\s)(10(?:[.,]0+)?|0?[.,]\d+|[1-9](?:[.,]\d+)?)\s*/\s*10(?=\s|$)"#,
+        options: []
+    )
+    private static let trailingYearRegex = try! NSRegularExpression(
+        pattern: #"^(.+?)\s*\(((?:19|20)\d{2})\)\s*$"#,
+        options: []
+    )
+    /// Strictly requires an explicit season number (`Season 1`, `Staffel 2`) so movies like *Open Season* or *Season of the Witch* are never misclassified as TV!
+    private static let explicitSeasonNumberRegex = try! NSRegularExpression(
+        pattern: #"\b(?:season|staffel)\s*\d+\b"#,
+        options: [.caseInsensitive]
+    )
+
     // MARK: - Markdown Checklist Export
-    /// Exports library items in the exact checklist format:
-    /// `- [ ] Thor: Ragnarok`
-    /// `- [x] Dune: Part Two 8.5/10 war gut`
+    /// Exports library items in the exact checklist format (`- [ ] Title` / `- [x] Title 8.5/10 note`), preserving ratings & notes on unwatched items too.
     @MainActor
     static func exportMarkdown(items: [Movie]) -> String {
         let unwatched = items
@@ -380,42 +390,30 @@ enum BackupAndMarkdownService {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTitle.isEmpty else { continue }
 
-            if item.isWatched {
-                var parts: [String] = ["- [x]", cleanTitle]
-                if let rating = item.userRating {
-                    parts.append(RatingFormatter.outOfTen(rating))
-                }
-                let singleLineComment = item.userComment
-                    .components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " ")
-                if !singleLineComment.isEmpty {
-                    parts.append(singleLineComment)
-                }
-                lines.append(parts.joined(separator: " "))
-            } else {
-                lines.append("- [ ] \(cleanTitle)")
+            let checkPrefix = item.isWatched ? "- [x]" : "- [ ]"
+            var parts: [String] = [checkPrefix, cleanTitle]
+
+            if let rating = item.userRating {
+                parts.append(RatingFormatter.outOfTen(rating))
             }
+
+            let singleLineComment = item.userComment
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !singleLineComment.isEmpty {
+                parts.append(singleLineComment)
+            }
+
+            lines.append(parts.joined(separator: " "))
         }
 
         return lines.joined(separator: "\n")
     }
 
     // MARK: - Markdown Checklist Parser
-    /// Parses lines matching `^\s*[-*]\s*\[([ xX])\]\s*(.+)$` with optional `<0.5..10>/10` rating and trailing comment.
     static func parseMarkdown(_ text: String) -> [ParsedMarkdownEntry] {
-        guard let lineRegex = try? NSRegularExpression(
-            pattern: #"^\s*[-*]\s*\[([ xX])\]\s*(.+)$"#,
-            options: []
-        ),
-        let ratingRegex = try? NSRegularExpression(
-            pattern: #"(?:^|\s)(10(?:[.,]0)?|0[.,]5|[1-9](?:[.,][05])?)\s*/\s*10(?=\s|$)"#,
-            options: []
-        ) else {
-            return []
-        }
-
         var entries: [ParsedMarkdownEntry] = []
         let rawLines = text.components(separatedBy: .newlines)
 
@@ -453,7 +451,7 @@ enum BackupAndMarkdownService {
 
                 let numericString = String(body[numberTokenRange])
                     .replacingOccurrences(of: ",", with: ".")
-                if let value = Double(numericString) {
+                if let value = Double(numericString), value <= 10.0 {
                     parsedRating = RatingFormatter.snap(value)
                 }
 
@@ -464,11 +462,10 @@ enum BackupAndMarkdownService {
             let (cleanTitle, yearHint) = extractTrailingYearHint(from: rawTitlePart)
             guard !cleanTitle.isEmpty else { continue }
 
-            // Detect explicit series hints inside the line (e.g. "(Serie)", "Season 1", "Staffel")
             let lowerLine = rawLine.lowercased()
+            let hasSeasonNumber = explicitSeasonNumberRegex.firstMatch(in: rawLine, options: [], range: nsLine) != nil
             let detectedType: PreferredImportMediaType
-            if lowerLine.contains("(serie)") || lowerLine.contains("(series)") || lowerLine.contains("(tv)")
-                || lowerLine.contains("staffel") || lowerLine.contains("season") {
+            if lowerLine.contains("(serie)") || lowerLine.contains("(series)") || lowerLine.contains("(tv)") || hasSeasonNumber {
                 detectedType = .tv
             } else if lowerLine.contains("(film)") || lowerLine.contains("(movie)") {
                 detectedType = .movie
@@ -493,15 +490,8 @@ enum BackupAndMarkdownService {
 
     private static func extractTrailingYearHint(from rawTitle: String) -> (String, Int?) {
         let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let regex = try? NSRegularExpression(
-            pattern: #"^(.+?)\s*\(((?:19|20)\d{2})\)\s*$"#,
-            options: []
-        ) else {
-            return (trimmed, nil)
-        }
-
         let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        guard let match = regex.firstMatch(in: trimmed, options: [], range: nsRange),
+        guard let match = trailingYearRegex.firstMatch(in: trimmed, options: [], range: nsRange),
               match.numberOfRanges == 3,
               let titleRange = Range(match.range(at: 1), in: trimmed),
               let yearRange = Range(match.range(at: 2), in: trimmed),
@@ -513,7 +503,7 @@ enum BackupAndMarkdownService {
         return strippedTitle.isEmpty ? (trimmed, nil) : (strippedTitle, year)
     }
 
-    // MARK: - Markdown Checklist Import (TMDB Auto-Index + Offline Fallback)
+    // MARK: - Markdown Checklist Import (TMDB Auto-Index + Dual Stremio/Torznab Torrents)
     @MainActor
     static func importMarkdown(
         _ text: String,
@@ -539,10 +529,10 @@ enum BackupAndMarkdownService {
         let omdbKey = settings.cleanOMDbKey
         let region = settings.watchRegion
         let language = settings.languageCode
-        let magnetConfig = settings.magnetConfiguration
+        let dualConfig = settings.dualTorrentConfiguration
 
         let tmdbService = TMDBService()
-        let magnetProvider: any MagnetLinkProvider = ConfigurableMagnetService()
+        let magnetService = ConfigurableMagnetService()
 
         var existingMovies = (try? context.fetch(FetchDescriptor<Movie>())) ?? []
         var report = MarkdownImportReport()
@@ -587,6 +577,7 @@ enum BackupAndMarkdownService {
                 })
             }()
 
+            let targetMovie: Movie
             if let existing = matchingExisting {
                 if let draft = resolvedDraft {
                     draft.apply(to: existing)
@@ -605,6 +596,7 @@ enum BackupAndMarkdownService {
                     existing.userComment = entry.userComment
                 }
                 existing.lastIndexedAt = .now
+                targetMovie = existing
                 report.updated += 1
             } else {
                 let newMovie: Movie
@@ -634,24 +626,38 @@ enum BackupAndMarkdownService {
                     )
                 }
 
-                if magnetConfig.isEnabled && newMovie.magnetLinks.isEmpty {
-                    let query = MagnetSearchQuery(
-                        mediaType: newMovie.mediaType,
-                        title: newMovie.title,
-                        originalTitle: newMovie.originalTitle,
-                        releaseYear: newMovie.releaseYear,
-                        imdbID: newMovie.imdbID,
-                        tmdbID: newMovie.tmdbID
-                    )
-                    if let magnets = try? await magnetProvider.searchMagnets(for: query, config: magnetConfig),
-                       !magnets.isEmpty {
-                        newMovie.magnetLinks = magnets
-                    }
-                }
-
                 context.insert(newMovie)
                 existingMovies.append(newMovie)
+                targetMovie = newMovie
                 report.added += 1
+            }
+
+            if dualConfig.hasAnyEnabled && targetMovie.magnetLinks.isEmpty {
+                let defaultSeason: Int? = targetMovie.isSeries ? 1 : nil
+                let defaultEpisode: Int? = targetMovie.isSeries ? 1 : nil
+                let query = MagnetSearchQuery(
+                    mediaType: targetMovie.mediaType,
+                    title: targetMovie.title,
+                    originalTitle: targetMovie.originalTitle,
+                    releaseYear: targetMovie.releaseYear,
+                    imdbID: targetMovie.imdbID,
+                    tmdbID: targetMovie.tmdbID,
+                    seasonNumber: defaultSeason,
+                    episodeNumber: defaultEpisode
+                )
+                if let magnets = try? await magnetService.searchDualSources(for: query, config: dualConfig) {
+                    let cacheKey = TorrentCacheService.cacheKey(
+                        mediaType: targetMovie.mediaType,
+                        imdbID: targetMovie.imdbID,
+                        tmdbID: targetMovie.tmdbID,
+                        season: defaultSeason,
+                        episode: defaultEpisode
+                    )
+                    TorrentCacheService.shared.store(magnets, for: cacheKey, config: dualConfig)
+                    if !magnets.isEmpty {
+                        targetMovie.magnetLinks = magnets
+                    }
+                }
             }
         }
 
@@ -750,7 +756,6 @@ enum BackupAndMarkdownService {
             case .tv:
                 if hit.mediaType == .tv { score += 2000 }
             case .auto:
-                // Strong movie tie-breaker so iconic films beat TV spinoffs sharing the same title
                 if hit.mediaType == .movie {
                     score += 260
                 }
@@ -824,7 +829,7 @@ enum BackupAndMarkdownService {
             return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
         let dtos = sortedItems.map { MovieBackupDTO(movie: $0) }
-        let document = LibraryBackupDocument(version: 2, exportedAt: .now, items: dtos)
+        let document = LibraryBackupDocument(version: 3, exportedAt: .now, items: dtos)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -844,9 +849,8 @@ enum BackupAndMarkdownService {
         if let decodedDoc = try? decoder.decode(LibraryBackupDocument.self, from: data) {
             document = decodedDoc
         } else {
-            // Also accept a top-level array of MovieBackupDTOs
             let bareItems = try decoder.decode([MovieBackupDTO].self, from: data)
-            document = LibraryBackupDocument(version: 2, exportedAt: .now, items: bareItems)
+            document = LibraryBackupDocument(version: 3, exportedAt: .now, items: bareItems)
         }
 
         var existingMovies = (try? context.fetch(FetchDescriptor<Movie>())) ?? []

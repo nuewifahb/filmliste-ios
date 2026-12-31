@@ -53,28 +53,20 @@ extension View {
         }
     }
 
-    /// High-contrast dark Liquid Glass circle designed specifically for floating buttons over bright/busy poster artwork.
+    /// High-contrast dark Liquid Glass circle for floating badges/buttons over bright poster artwork.
+    /// Pass `interactive: true` ONLY for actual tappable buttons (e.g. Search `+` overlay), `false` for static indicators.
     @ViewBuilder
-    func posterOverlayClearGlassCircle(backingOpacity: Double = 0.62) -> some View {
+    func posterOverlayClearGlassCircle(backingOpacity: Double = 0.62, interactive: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
             self
                 .background(Color.black.opacity(backingOpacity), in: Circle())
-                .glassEffect(.clear.interactive(), in: .circle)
+                .glassEffect(interactive ? .clear.interactive() : .clear, in: .circle)
                 .shadow(color: Color.black.opacity(0.32), radius: 6, y: 2)
         } else {
             self
                 .background(Color.black.opacity(backingOpacity), in: Circle())
                 .background(.ultraThinMaterial.opacity(0.5), in: Circle())
                 .shadow(color: Color.black.opacity(0.32), radius: 6, y: 2)
-        }
-    }
-
-    @ViewBuilder
-    func applyZoomTransition(sourceID: String?, in namespace: Namespace.ID?) -> some View {
-        if let sourceID, let namespace {
-            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
-        } else {
-            self
         }
     }
 }

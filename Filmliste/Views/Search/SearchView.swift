@@ -8,8 +8,6 @@ struct SearchView: View {
     @Bindable private var settings = AppSettings.shared
     @AppStorage(AppSettings.StorageKeys.recentSearches) private var recentSearchesJSON: String = "[]"
 
-    @Namespace private var zoomNamespace
-
     @State private var query: String = ""
     @State private var filter: MediaTypeFilter = .all
     @State private var searchResults: [TMDBSearchHit] = []
@@ -184,7 +182,7 @@ struct SearchView: View {
                     subtitle: L10n.searchEmptySubtitle
                 )
             } else {
-                posterGrid(hits: searchResults, lookup: lookup, prefix: "search")
+                posterGrid(hits: searchResults, lookup: lookup)
             }
         }
     }
@@ -220,7 +218,7 @@ struct SearchView: View {
                         subtitle: L10n.noTrendingSubtitle
                     )
                 } else {
-                    posterGrid(hits: trendingResults, lookup: lookup, prefix: "trend")
+                    posterGrid(hits: trendingResults, lookup: lookup)
                 }
             }
         }
@@ -279,8 +277,8 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - 3-Column Poster Grid with Native Zoom Navigation
-    private func posterGrid(hits: [TMDBSearchHit], lookup: [String: Movie], prefix: String) -> some View {
+    // MARK: - 3-Column Poster Grid
+    private func posterGrid(hits: [TMDBSearchHit], lookup: [String: Movie]) -> some View {
         let activeKeys = LibraryIndexer.shared.activeKeys
 
         return LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -288,24 +286,19 @@ struct SearchView: View {
                 let savedMovie = lookup[hit.id]
                 let isInLibrary = savedMovie != nil
                 let isIndexing = activeKeys.contains(hit.id) || (savedMovie?.isIndexing ?? false)
-                let transitionID = "\(prefix)-\(hit.id)"
 
                 ZStack(alignment: .topTrailing) {
                     NavigationLink {
-                        Group {
-                            if let savedMovie {
-                                MediaDetailView(movie: savedMovie)
-                            } else {
-                                MediaDetailView(draft: hit.toMinimalDraft())
-                            }
+                        if let savedMovie {
+                            MediaDetailView(movie: savedMovie)
+                        } else {
+                            MediaDetailView(draft: hit.toMinimalDraft())
                         }
-                        .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
                     } label: {
                         SearchPosterTileContent(
                             hit: hit,
                             savedMovie: savedMovie
                         )
-                        .matchedTransitionSource(id: transitionID, in: zoomNamespace)
                     }
                     .buttonStyle(.plain)
                     .simultaneousGesture(TapGesture().onEnded {
@@ -339,7 +332,7 @@ struct SearchView: View {
                         .controlSize(.mini)
                         .tint(.white)
                         .frame(width: 28, height: 28)
-                        .posterOverlayClearGlassCircle(backingOpacity: 0.64)
+                        .posterOverlayClearGlassCircle(backingOpacity: 0.64, interactive: false)
                 } else if isInLibrary {
                     Image(systemName: "checkmark")
                         .font(.system(size: 12.5, weight: .black))
@@ -353,7 +346,7 @@ struct SearchView: View {
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(Color.white)
                         .frame(width: 28, height: 28)
-                        .posterOverlayClearGlassCircle(backingOpacity: 0.64)
+                        .posterOverlayClearGlassCircle(backingOpacity: 0.64, interactive: true)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
