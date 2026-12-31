@@ -1,13 +1,15 @@
 import Foundation
 
-/// Configurable Magnet-Link Service supporting self-hosted Torznab (Prowlarr/Jackett) and Custom JSON endpoints.
-/// Strictly returns `magnet:?xt=urn:btih:...` links only (never downloads .torrent files).
+/// Configurable Magnet-Link Service supporting native Stremio Addons, self-hosted Torznab (Prowlarr/Jackett/Bitmagnet), and Custom JSON endpoints.
 struct ConfigurableMagnetService: MagnetLinkProvider {
-    private var session: URLSession {
+    private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 14
         return URLSession(configuration: cfg)
-    }
+    }()
+
+    private static let rfc3986Unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
 
     func searchMagnets(
         for query: MagnetSearchQuery,
@@ -94,11 +96,9 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
             }
         }
 
-        if combined.isEmpty && !errors.isEmpty {
-            let activeCount = (config.isStremioActive ? 1 : 0) + (config.isTorznabActive ? 1 : 0)
-            if errors.count == activeCount, let firstErr = errors.first {
-                throw firstErr
-            }
+        // Never swallow an error when zero results were found across active sources
+        if combined.isEmpty, let firstErr = errors.first {
+            throw firstErr
         }
 
         return Array(Self.mergeAndDeduplicate(combined).prefix(config.maxResults))
@@ -127,7 +127,8 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                     episodeTag: nil
                 )) ?? []
                 if !imdbResults.isEmpty {
-                    return Array(Self.mergeAndDeduplicate(imdbResults).prefix(config.maxResults))
+                    let sorted = MagnetSortOption.bestQuality.sort(Self.mergeAndDeduplicate(imdbResults))
+                    return Array(sorted.prefix(config.maxResults))
                 }
             }
 
@@ -143,26 +144,25 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                 config: config,
                 episodeTag: nil
             )
-            return Array(Self.mergeAndDeduplicate(fallbackResults).prefix(config.maxResults))
+            let sorted = MagnetSortOption.bestQuality.sort(Self.mergeAndDeduplicate(fallbackResults))
+            return Array(sorted.prefix(config.maxResults))
 
         case .tv:
             var combined: [MagnetLinkItem] = []
 
+            // 1. Run IMDb TV episode + season-pack queries concurrently
             if !cleanIMDb.isEmpty {
+                var paramSets: [[URLQueryItem]] = []
                 if let season = query.seasonNumber, season > 0,
                    let episode = query.episodeNumber, episode > 0 {
-                    let epParams = [
+                    paramSets.append([
                         URLQueryItem(name: "t", value: "tvsearch"),
                         URLQueryItem(name: "imdbid", value: cleanIMDb),
                         URLQueryItem(name: "season", value: "\(season)"),
                         URLQueryItem(name: "ep", value: "\(episode)")
-                    ]
-                    if let epItems = try? await executeTorznabRequest(params: epParams, config: config, episodeTag: episodeTag) {
-                        combined.append(contentsOf: epItems)
-                    }
+                    ])
                 }
 
-                // Also grab season packs for the selected season
                 var seasonParams = [
                     URLQueryItem(name: "t", value: "tvsearch"),
                     URLQueryItem(name: "imdbid", value: cleanIMDb)
@@ -170,11 +170,25 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                 if let season = query.seasonNumber, season > 0 {
                     seasonParams.append(URLQueryItem(name: "season", value: "\(season)"))
                 }
-                if let imdbItems = try? await executeTorznabRequest(params: seasonParams, config: config, episodeTag: episodeTag) {
-                    combined.append(contentsOf: imdbItems)
+                paramSets.append(seasonParams)
+
+                await withTaskGroup(of: [MagnetLinkItem].self) { group in
+                    for params in paramSets {
+                        group.addTask {
+                            (try? await self.executeTorznabRequest(
+                                params: params,
+                                config: config,
+                                episodeTag: episodeTag
+                            )) ?? []
+                        }
+                    }
+                    for await batch in group {
+                        combined.append(contentsOf: batch)
+                    }
                 }
             }
 
+            // 2. Run text fallback TV queries concurrently when IMDb search returned fewer than maxResults
             if combined.count < config.maxResults {
                 let fallbackQueries: [String]
                 if let season = query.seasonNumber, season > 0 {
@@ -192,29 +206,51 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                     ]
                 }
 
-                var lastError: Error?
-                for searchQ in fallbackQueries {
-                    do {
-                        let results = try await executeTorznabRequest(
-                            params: [
-                                URLQueryItem(name: "t", value: "search"),
-                                URLQueryItem(name: "cat", value: "5000"),
-                                URLQueryItem(name: "q", value: searchQ)
-                            ],
-                            config: config,
-                            episodeTag: episodeTag
-                        )
-                        combined.append(contentsOf: results)
-                    } catch {
-                        lastError = error
+                enum FallbackOutcome: Sendable {
+                    case items([MagnetLinkItem])
+                    case failed(Error)
+                }
+
+                var firstError: Error?
+                await withTaskGroup(of: FallbackOutcome.self) { group in
+                    for searchQ in fallbackQueries {
+                        group.addTask {
+                            do {
+                                let res = try await self.executeTorznabRequest(
+                                    params: [
+                                        URLQueryItem(name: "t", value: "search"),
+                                        URLQueryItem(name: "cat", value: "5000"),
+                                        URLQueryItem(name: "q", value: searchQ)
+                                    ],
+                                    config: config,
+                                    episodeTag: episodeTag
+                                )
+                                return .items(res)
+                            } catch {
+                                return .failed(error)
+                            }
+                        }
+                    }
+
+                    for await outcome in group {
+                        switch outcome {
+                        case .items(let res):
+                            combined.append(contentsOf: res)
+                        case .failed(let err):
+                            if firstError == nil {
+                                firstError = err
+                            }
+                        }
                     }
                 }
-                if combined.isEmpty, let lastError {
-                    throw lastError
+
+                if combined.isEmpty, let firstError {
+                    throw firstError
                 }
             }
 
-            return Array(Self.mergeAndDeduplicate(combined).prefix(config.maxResults))
+            let sorted = MagnetSortOption.bestQuality.sort(Self.mergeAndDeduplicate(combined))
+            return Array(sorted.prefix(config.maxResults))
         }
     }
 
@@ -240,7 +276,7 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
         var request = URLRequest(url: url)
         request.setValue("application/rss+xml, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MagnetProviderError.badHTTPStatus(http.statusCode)
         }
@@ -250,7 +286,6 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
     }
 
     // MARK: - Custom JSON Endpoint
-    /// Supports placeholders `{query}`, `{title}`, `{year}`, `{imdb_id}`, `{tmdb_id}`, `{media_type}`, `{season}` or appends query items automatically.
     private func fetchCustomJSON(
         query: MagnetSearchQuery,
         config: MagnetIndexerConfiguration
@@ -273,15 +308,18 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
         let seasonText = query.seasonNumber.map { String($0) } ?? ""
 
         if hasPlaceholders {
+            // Strictly RFC 3986 unreserved characters so '&', '=', '+', '#' in titles like "Fast & Furious" are encoded
             let encodedQuery = searchPhrase
-                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                .addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) ?? ""
             let encodedTitle = query.title
-                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                .addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) ?? ""
+            let encodedIMDb = (query.imdbID ?? "")
+                .addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) ?? ""
             rawURL = rawURL
                 .replacingOccurrences(of: "{query}", with: encodedQuery)
                 .replacingOccurrences(of: "{title}", with: encodedTitle)
                 .replacingOccurrences(of: "{year}", with: "\(query.releaseYear)")
-                .replacingOccurrences(of: "{imdb_id}", with: query.imdbID ?? "")
+                .replacingOccurrences(of: "{imdb_id}", with: encodedIMDb)
                 .replacingOccurrences(of: "{tmdb_id}", with: query.tmdbID.map { String($0) } ?? "")
                 .replacingOccurrences(of: "{media_type}", with: query.mediaType.rawValue)
                 .replacingOccurrences(of: "{season}", with: seasonText)
@@ -318,7 +356,7 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
             request.setValue(config.apiKey, forHTTPHeaderField: "X-API-Key")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MagnetProviderError.badHTTPStatus(http.statusCode)
         }
@@ -408,7 +446,8 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
             parsed.append(item)
         }
 
-        return Array(Self.mergeAndDeduplicate(parsed).prefix(config.maxResults))
+        let sorted = MagnetSortOption.bestQuality.sort(Self.mergeAndDeduplicate(parsed))
+        return Array(sorted.prefix(config.maxResults))
     }
 
     // MARK: - JSON Lookup Helpers
@@ -459,13 +498,16 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
         return nil
     }
 
-    // MARK: - Dual-Source Merge & Deduplication (by lowercased infoHash)
+    // MARK: - Dual-Source Merge & Deduplication (Preserves Incoming Native Order, Manual Ownership & TV Episode Scope)
     static func mergeAndDeduplicate(_ items: [MagnetLinkItem]) -> [MagnetLinkItem] {
         var order: [String] = []
         var byKey: [String: MagnetLinkItem] = [:]
 
         for item in items where item.isValidMagnet {
-            let key = (item.infoHash ?? item.id).lowercased()
+            let baseHash = (item.infoHash ?? item.id).lowercased()
+            let episodeScope = item.episodeTag?.uppercased() ?? "pack"
+            let key = "\(baseHash)|\(episodeScope)"
+
             if let existing = byKey[key] {
                 let existingSeeds = existing.seeders ?? -1
                 let incomingSeeds = item.seeders ?? -1
@@ -481,6 +523,11 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
 
                 var winner = pickIncoming ? item : existing
                 let loser = pickIncoming ? existing : item
+
+                // Never lose manual user ownership when an indexer returns the same infoHash
+                if winner.addedManually == true || loser.addedManually == true {
+                    winner.addedManually = true
+                }
 
                 if winner.torrentDownloadURL == nil || winner.torrentDownloadURL?.isEmpty == true {
                     winner.torrentDownloadURL = loser.torrentDownloadURL
@@ -500,17 +547,20 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
                 if winner.rawMetadataText == nil || winner.rawMetadataText?.isEmpty == true {
                     winner.rawMetadataText = loser.rawMetadataText
                 }
-                // Keep magnet URI containing trackers (`&tr=`) if winner lacks them
                 if !winner.magnetURI.contains("&tr=") && loser.magnetURI.contains("&tr=") {
                     winner.magnetURI = loser.magnetURI
                 }
-                // Combine distinct origin badges (e.g., Torrentio + Torznab)
+
+                // Append distinct origin badge without erasing tracker detail (e.g. "Torrentio • 1337x + Torznab")
                 let winOrigin = winner.providerOrigin ?? ""
                 let loseOrigin = loser.providerOrigin ?? ""
                 if !winOrigin.isEmpty && !loseOrigin.isEmpty &&
                     winOrigin.caseInsensitiveCompare(loseOrigin) != .orderedSame &&
                     !winner.sourceName.localizedCaseInsensitiveContains(loseOrigin) {
-                    winner.sourceName = "\(winOrigin) + \(loseOrigin)"
+                    let baseSource = winner.sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    winner.sourceName = baseSource.isEmpty
+                        ? "\(winOrigin) + \(loseOrigin)"
+                        : "\(baseSource) + \(loseOrigin)"
                 }
 
                 byKey[key] = winner
@@ -520,13 +570,18 @@ struct ConfigurableMagnetService: MagnetLinkProvider {
             }
         }
 
-        let merged = order.compactMap { byKey[$0] }
-        return MagnetSortOption.bestQuality.sort(merged)
+        return order.compactMap { byKey[$0] }
     }
 }
 
 // MARK: - Magnet URI Sanitizer & Builder
 enum MagnetURIBuilder {
+    private static let rfc3986Unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+    private static let regexHumanSize = try! NSRegularExpression(
+        pattern: #"([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)?"#,
+        options: [.caseInsensitive]
+    )
+
     static func buildMagnetURI(
         infoHash: String,
         displayName: String,
@@ -534,15 +589,14 @@ enum MagnetURIBuilder {
     ) -> String {
         let cleanHash = infoHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanName = displayName.isEmpty ? "Release" : displayName
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let encodedName = cleanName.addingPercentEncoding(withAllowedCharacters: allowed) ?? "Release"
+        let encodedName = cleanName.addingPercentEncoding(withAllowedCharacters: rfc3986Unreserved) ?? "Release"
 
         var uri = "magnet:?xt=urn:btih:\(cleanHash)&dn=\(encodedName)"
         var seenTrackers = Set<String>()
         for tracker in trackers {
             let trimmed = tracker.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, seenTrackers.insert(trimmed.lowercased()).inserted else { continue }
-            if let encodedTracker = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) {
+            if let encodedTracker = trimmed.addingPercentEncoding(withAllowedCharacters: rfc3986Unreserved) {
                 uri += "&tr=\(encodedTracker)"
             }
         }
@@ -554,9 +608,20 @@ enum MagnetURIBuilder {
         infoHash: String?,
         displayName: String
     ) -> String? {
-        if let direct = directURI?.trimmingCharacters(in: .whitespacesAndNewlines),
-           direct.lowercased().hasPrefix("magnet:?") {
-            return direct
+        if let direct = directURI?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let lower = direct.lowercased()
+            if lower.hasPrefix("magnet:?"),
+               lower.contains("urn:btih:") || lower.contains("urn:btmh:") {
+                if let range = lower.range(of: "urn:btih:") {
+                    let tail = lower[range.upperBound...]
+                    let extracted = String(tail.prefix { $0.isLetter || $0.isNumber })
+                    if isValidInfoHash(extracted) {
+                        return direct
+                    }
+                } else {
+                    return direct
+                }
+            }
         }
 
         if let hash = infoHash?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -577,7 +642,6 @@ enum MagnetURIBuilder {
             return trimmed.allSatisfy { $0.isHexDigit }
         }
         if count == 32 {
-            // Base32 info hash (A-Z, 2-7)
             return trimmed.uppercased().allSatisfy { ("A"..."Z").contains($0) || ("2"..."7").contains($0) }
         }
         return false
@@ -619,12 +683,8 @@ enum MagnetURIBuilder {
             return rawBytes
         }
 
-        let pattern = #"([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return 0
-        }
         let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        guard let match = regex.firstMatch(in: trimmed, options: [], range: nsRange),
+        guard let match = regexHumanSize.firstMatch(in: trimmed, options: [], range: nsRange),
               let numberRange = Range(match.range(at: 1), in: trimmed),
               let value = Double(trimmed[numberRange]),
               value > 0 else {
@@ -660,7 +720,6 @@ enum MagnetURIBuilder {
         let trimmed = magnetURI.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("magnet:?") else { return nil }
 
-        // Replace "+" with "%20" in query portion before URLComponents decodes percent-encoding
         let plusNormalized: String
         if let qIndex = trimmed.firstIndex(of: "?") {
             let prefix = String(trimmed[...qIndex])
@@ -677,7 +736,6 @@ enum MagnetURIBuilder {
             if !clean.isEmpty { return clean }
         }
 
-        // Fallback manual parameter scan if magnet contains unescaped characters
         let queryPart = String(trimmed.dropFirst("magnet:?".count))
         for pair in queryPart.split(separator: "&") {
             let kv = pair.split(separator: "=", maxSplits: 1)
@@ -700,6 +758,7 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
     private var currentElement = ""
     private var currentTitle = ""
     private var currentLink = ""
+    private var currentGuid = ""
     private var currentSizeText = ""
     private var currentEnclosureURL: String?
     private var currentTorrentDownloadURL: String?
@@ -708,7 +767,6 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
     private var currentInfoHash: String?
     private var currentSeeders: Int?
     private var currentPeers: Int?
-    private var currentGrabs: Int?
     private var currentIndexerName = ""
     private var activeEpisodeTag: String?
 
@@ -733,6 +791,7 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
             insideItem = true
             currentTitle = ""
             currentLink = ""
+            currentGuid = ""
             currentSizeText = ""
             currentEnclosureURL = nil
             currentTorrentDownloadURL = nil
@@ -741,7 +800,6 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
             currentInfoHash = nil
             currentSeeders = nil
             currentPeers = nil
-            currentGrabs = nil
             currentIndexerName = ""
         } else if insideItem {
             if currentElement == "enclosure" {
@@ -768,8 +826,6 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
                     currentSeeders = Int(value)
                 case "peers", "leechers":
                     currentPeers = Int(value)
-                case "grabs":
-                    currentGrabs = Int(value)
                 case "size":
                     if currentSizeText.isEmpty { currentSizeText = value }
                 default:
@@ -780,12 +836,14 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard insideItem else { return }
+        guard insideItem, !currentElement.isEmpty else { return }
         switch currentElement {
         case "title":
             currentTitle += string
         case "link":
             currentLink += string
+        case "guid":
+            currentGuid += string
         case "size":
             currentSizeText += string
         case "prowlarrindexer", "jackettindexer":
@@ -801,18 +859,27 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
         namespaceURI: String?,
         qualifiedName qName: String?
     ) {
+        // Always reset currentElement so whitespace between XML tags never leaks into parsed fields
+        defer { currentElement = "" }
+
         guard elementName.lowercased() == "item", insideItem else { return }
         insideItem = false
 
         let cleanTitle = currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedLink = currentLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGuid = currentGuid.trimmingCharacters(in: .whitespacesAndNewlines)
+
         let candidateDirect = currentMagnetAttr
             ?? currentEnclosureURL
             ?? (trimmedLink.lowercased().hasPrefix("magnet:?") ? trimmedLink : nil)
+            ?? (trimmedGuid.lowercased().hasPrefix("magnet:?") ? trimmedGuid : nil)
+
+        let resolvedInfoHash = currentInfoHash
+            ?? (MagnetURIBuilder.isValidInfoHash(trimmedGuid) ? trimmedGuid : nil)
 
         guard let validMagnet = MagnetURIBuilder.normalizeOrBuild(
             directURI: candidateDirect,
-            infoHash: currentInfoHash,
+            infoHash: resolvedInfoHash,
             displayName: cleanTitle
         ) else {
             return
@@ -840,17 +907,16 @@ private final class TorznabXMLParser: NSObject, XMLParserDelegate {
         } else {
             formattedSource = "Torznab • \(cleanSource)"
         }
-        let resolvedPeers = currentPeers ?? currentGrabs
 
         let item = MagnetLinkItem(
-            id: "\(currentInfoHash?.lowercased() ?? UUID().uuidString)-\(activeEpisodeTag ?? "m")",
+            id: "\(resolvedInfoHash?.lowercased() ?? UUID().uuidString)-\(activeEpisodeTag ?? "m")",
             title: cleanTitle,
             magnetURI: validMagnet,
             quality: MagnetURIBuilder.detectQuality(in: cleanTitle),
             sizeFormatted: MagnetURIBuilder.formatBytes(bytes),
             seeders: currentSeeders,
             sourceName: formattedSource,
-            peers: resolvedPeers,
+            peers: currentPeers,
             sizeBytes: bytes > 0 ? bytes : nil,
             addedManually: false,
             torrentDownloadURL: resolvedTorrentURL,

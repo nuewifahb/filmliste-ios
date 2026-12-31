@@ -11,7 +11,7 @@ private final class SendableMemoryImageCache: @unchecked Sendable {
     }()
 }
 
-/// High-throughput memory + disk poster cache for 120fps scrolling without hitching
+/// High-throughput memory + disk poster cache with off-main-thread bitmap decoding for 120fps scrolling
 actor ImageCacheService {
     static let shared = ImageCacheService()
 
@@ -35,6 +35,7 @@ actor ImageCacheService {
 
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
         config.urlCache = nil // Managed explicitly by disk + NSCache
         self.session = URLSession(configuration: config)
     }
@@ -51,29 +52,37 @@ actor ImageCacheService {
             return mem
         }
 
-        let fileURL = diskFileURL(for: urlString)
-        if FileManager.default.fileExists(atPath: fileURL.path),
-           let data = try? Data(contentsOf: fileURL),
-           let diskImage = UIImage(data: data) {
-            let cost = Int(diskImage.size.width * diskImage.size.height * 4)
-            memoryCache.storage.setObject(diskImage, forKey: urlString as NSString, cost: cost)
-            return diskImage
-        }
-
         if let existing = inFlightTasks[urlString] {
             return await existing.value
         }
 
-        let task = Task<UIImage?, Never> { [session, fileURL] in
+        let fileURL = diskFileURL(for: urlString)
+        let session = self.session
+
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            if Task.isCancelled { return nil }
+
+            // 1. Off-actor disk read + background bitmap decompression
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let diskData = try? Data(contentsOf: fileURL),
+               !Task.isCancelled,
+               let rawDiskImage = UIImage(data: diskData) {
+                return await rawDiskImage.byPreparingForDisplay() ?? rawDiskImage
+            }
+
+            if Task.isCancelled { return nil }
+
+            // 2. Network download + atomic disk write + background bitmap decompression
             do {
                 let (data, response) = try await session.data(from: url)
-                guard let http = response as? HTTPURLResponse,
+                guard !Task.isCancelled,
+                      let http = response as? HTTPURLResponse,
                       (200...299).contains(http.statusCode),
                       let downloaded = UIImage(data: data) else {
                     return nil
                 }
                 try? data.write(to: fileURL, options: .atomic)
-                return downloaded
+                return await downloaded.byPreparingForDisplay() ?? downloaded
             } catch {
                 return nil
             }
@@ -81,16 +90,21 @@ actor ImageCacheService {
 
         inFlightTasks[urlString] = task
         let result = await task.value
-        inFlightTasks[urlString] = nil
 
-        if let result {
-            let cost = Int(result.size.width * result.size.height * 4)
+        // Only populate memory cache if task was not cancelled by clearDiskCache()
+        let wasTracked = inFlightTasks.removeValue(forKey: urlString) != nil
+        if wasTracked, !task.isCancelled, let result {
+            let cost = Self.pixelByteCost(for: result)
             memoryCache.storage.setObject(result, forKey: urlString as NSString, cost: cost)
         }
-        return result
+        return task.isCancelled ? nil : result
     }
 
     func clearDiskCache() {
+        for task in inFlightTasks.values {
+            task.cancel()
+        }
+        inFlightTasks.removeAll()
         memoryCache.storage.removeAllObjects()
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
@@ -123,6 +137,16 @@ actor ImageCacheService {
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: bytes)
+    }
+
+    nonisolated private static func pixelByteCost(for image: UIImage) -> Int {
+        if let cgImage = image.cgImage {
+            let bytes = cgImage.bytesPerRow * cgImage.height
+            if bytes > 0 { return bytes }
+        }
+        let pxWidth = image.size.width * image.scale
+        let pxHeight = image.size.height * image.scale
+        return max(1, Int(pxWidth * pxHeight * 4.0))
     }
 
     private func diskFileURL(for key: String) -> URL {

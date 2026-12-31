@@ -8,6 +8,11 @@ private enum ActiveFileImportKind {
     case json
 }
 
+private struct ExportShareFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -40,7 +45,7 @@ struct SettingsView: View {
     @State private var batchProgressTotal: Int = 0
     @State private var batchFinishedMessage: String?
 
-    // Data & Backup state (moved back into Settings)
+    // Data & Backup state (lazy on-tap generation — zero eager serialization in body!)
     @State private var showingMarkdownPasteSheet: Bool = false
     @State private var activeFileImportKind: ActiveFileImportKind = .markdown
     @State private var showingFileImporter: Bool = false
@@ -48,6 +53,7 @@ struct SettingsView: View {
     @State private var showingMarkdownExporter: Bool = false
     @State private var jsonExportDocument = JSONBackupFileDocument(data: Data())
     @State private var showingJSONExporter: Bool = false
+    @State private var sharedExportFile: ExportShareFileItem?
     @State private var isImportingFile: Bool = false
     @State private var importProgressCurrent: Int = 0
     @State private var importProgressTotal: Int = 0
@@ -68,10 +74,6 @@ struct SettingsView: View {
             get: { LibraryViewMode(rawValue: libraryViewModeRaw) ?? .grid },
             set: { libraryViewModeRaw = $0.rawValue }
         )
-    }
-
-    private var currentMarkdownString: String {
-        BackupAndMarkdownService.exportMarkdown(items: libraryItems)
     }
 
     private var importerAllowedTypes: [UTType] {
@@ -122,6 +124,10 @@ struct SettingsView: View {
                     presentImportSummary(report: report, sourceLabel: "Markdown")
                 }
             }
+            .sheet(item: $sharedExportFile) { item in
+                SettingsActivityShareSheet(activityItems: [item.url])
+                    .presentationDetents([.medium, .large])
+            }
             .fileImporter(
                 isPresented: $showingFileImporter,
                 allowedContentTypes: importerAllowedTypes,
@@ -133,12 +139,12 @@ struct SettingsView: View {
                 isPresented: $showingMarkdownExporter,
                 document: markdownExportDocument,
                 contentType: .plainText,
-                defaultFilename: "FTW-Export.md"
+                defaultFilename: "FTW.md"
             ) { result in
                 switch result {
                 case .success:
                     Haptics.success()
-                    showDataBanner("FTW-Export.md ✓", succeeded: true)
+                    showDataBanner("FTW.md ✓", succeeded: true)
                 case .failure(let error):
                     showDataBanner(error.localizedDescription, succeeded: false)
                 }
@@ -265,9 +271,9 @@ struct SettingsView: View {
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 2. Data & Backup (Moved Back Into Settings!)
+    // MARK: - 2. Data & Backup (Lazy On-Tap Serialization: FTW.md & FTW-Backup.json)
     private var dataAndBackupSection: some View {
-        let mdString = currentMarkdownString
+        let isLibraryEmpty = libraryItems.isEmpty
 
         return Section {
             if let dataBannerMessage {
@@ -316,15 +322,16 @@ struct SettingsView: View {
             }
             .padding(.vertical, 2)
 
-            // Markdown Export
+            // Markdown Export (FTW.md)
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.markdownExport)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textPrimary)
 
                 HStack(spacing: 8) {
-                    actionChipButton(title: L10n.saveFile, symbol: "arrow.down.doc", disabled: libraryItems.isEmpty) {
-                        markdownExportDocument = TextFileDocument(text: mdString)
+                    actionChipButton(title: L10n.saveFile, symbol: "arrow.down.doc", disabled: isLibraryEmpty) {
+                        let md = BackupAndMarkdownService.exportMarkdown(items: libraryItems)
+                        markdownExportDocument = TextFileDocument(text: md)
                         showingMarkdownExporter = true
                     }
 
@@ -332,9 +339,10 @@ struct SettingsView: View {
                         title: copiedMarkdownFeedback ? L10n.copiedClipboard : L10n.copyChecklist,
                         symbol: copiedMarkdownFeedback ? "checkmark" : "doc.on.doc",
                         highlighted: copiedMarkdownFeedback,
-                        disabled: libraryItems.isEmpty
+                        disabled: isLibraryEmpty
                     ) {
-                        UIPasteboard.general.string = mdString
+                        let md = BackupAndMarkdownService.exportMarkdown(items: libraryItems)
+                        UIPasteboard.general.string = md
                         Haptics.success()
                         withAnimation(.snappy(duration: 0.18)) {
                             copiedMarkdownFeedback = true
@@ -347,8 +355,11 @@ struct SettingsView: View {
                         }
                     }
 
-                    if !libraryItems.isEmpty {
-                        ShareLink(item: mdString, preview: SharePreview("FTW-Export.md")) {
+                    if !isLibraryEmpty {
+                        Button {
+                            Haptics.light()
+                            shareMarkdownFile()
+                        } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
@@ -359,19 +370,20 @@ struct SettingsView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.share)
                     }
                 }
             }
             .padding(.vertical, 2)
 
-            // JSON Full Backup
+            // JSON Full Backup (FTW-Backup.json)
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.jsonBackup)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textPrimary)
 
                 HStack(spacing: 8) {
-                    actionChipButton(title: L10n.saveBackup, symbol: "externaldrive.badge.checkmark", disabled: libraryItems.isEmpty) {
+                    actionChipButton(title: L10n.saveBackup, symbol: "externaldrive.badge.checkmark", disabled: isLibraryEmpty) {
                         exportFullJSONBackup()
                     }
 
@@ -380,10 +392,11 @@ struct SettingsView: View {
                         showingFileImporter = true
                     }
 
-                    if let jsonData = try? BackupAndMarkdownService.exportJSONData(items: libraryItems),
-                       let jsonText = String(data: jsonData, encoding: .utf8),
-                       !libraryItems.isEmpty {
-                        ShareLink(item: jsonText, preview: SharePreview("FTW-Backup.json")) {
+                    if !isLibraryEmpty {
+                        Button {
+                            Haptics.light()
+                            shareJSONBackupFile()
+                        } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
@@ -394,6 +407,7 @@ struct SettingsView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.share)
                     }
                 }
             }
@@ -523,7 +537,7 @@ struct SettingsView: View {
         .listRowBackground(AppTheme.surface)
     }
 
-    // MARK: - 2. Dual Torrent Sources (Stremio Addon + Torznab)
+    // MARK: - 4. Dual Torrent Sources (Stremio Addon + Torznab)
     private var torrentSourcesSection: some View {
         Section {
             // 1. Stremio Addon (Torrentio, Comet, MediaFusion, etc.)
@@ -531,7 +545,6 @@ struct SettingsView: View {
                 .tint(AppTheme.accent)
                 .onChange(of: settings.stremioEnabled) { _, _ in
                     Haptics.selection()
-                    TorrentCacheService.shared.invalidateAll()
                 }
 
             if settings.stremioEnabled {
@@ -559,7 +572,6 @@ struct SettingsView: View {
                                 Haptics.light()
                                 settings.stremioAddonURL = StremioAddonService.normalizeAddonBaseURL(clip)
                                 stremioTestMessage = nil
-                                TorrentCacheService.shared.invalidateAll()
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -582,7 +594,6 @@ struct SettingsView: View {
                             settings.stremioAddonURL = AppSettings.defaultTorrentioURL
                             settings.stremioAddonName = "Torrentio"
                             stremioTestMessage = nil
-                            TorrentCacheService.shared.invalidateAll()
                         } label: {
                             Text(L10n.stremioDefaultPreset)
                                 .font(.caption.weight(.semibold))
@@ -628,7 +639,6 @@ struct SettingsView: View {
                 .tint(AppTheme.accent)
                 .onChange(of: settings.torznabEnabled) { _, _ in
                     Haptics.selection()
-                    TorrentCacheService.shared.invalidateAll()
                 }
 
             if settings.torznabEnabled {
@@ -801,12 +811,36 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Data & Backup Helpers
+    // MARK: - Lazy Export & Share Helpers (FTW.md & FTW-Backup.json)
     private func exportFullJSONBackup() {
         do {
             let data = try BackupAndMarkdownService.exportJSONData(items: libraryItems)
             jsonExportDocument = JSONBackupFileDocument(data: data)
             showingJSONExporter = true
+        } catch {
+            showDataBanner(error.localizedDescription, succeeded: false)
+        }
+    }
+
+    private func shareMarkdownFile() {
+        let md = BackupAndMarkdownService.exportMarkdown(items: libraryItems)
+        let dir = FileManager.default.temporaryDirectory
+        let fileURL = dir.appendingPathComponent("FTW.md")
+        do {
+            try Data(md.utf8).write(to: fileURL, options: .atomic)
+            sharedExportFile = ExportShareFileItem(url: fileURL)
+        } catch {
+            showDataBanner(error.localizedDescription, succeeded: false)
+        }
+    }
+
+    private func shareJSONBackupFile() {
+        do {
+            let data = try BackupAndMarkdownService.exportJSONData(items: libraryItems)
+            let dir = FileManager.default.temporaryDirectory
+            let fileURL = dir.appendingPathComponent("FTW-Backup.json")
+            try data.write(to: fileURL, options: .atomic)
+            sharedExportFile = ExportShareFileItem(url: fileURL)
         } catch {
             showDataBanner(error.localizedDescription, succeeded: false)
         }
@@ -845,7 +879,7 @@ struct SettingsView: View {
                     ?? String(data: data, encoding: .isoLatin1)
                     ?? ""
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    showDataBanner("Empty Markdown file.", succeeded: false)
+                    showDataBanner(L10n.emptyMarkdownFileMessage, succeeded: false)
                     return
                 }
 
@@ -894,6 +928,17 @@ struct SettingsView: View {
         cacheSizeBytes = await ImageCacheService.shared.diskCacheSizeBytes()
     }
 
+    private func formattedNetworkError(_ error: Error) -> String {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+            return L10n.atsSecureConnectionHint
+        }
+        if let urlError = error as? URLError, urlError.code == .appTransportSecurityRequiresSecureConnection {
+            return L10n.atsSecureConnectionHint
+        }
+        return error.localizedDescription
+    }
+
     private func testTMDBConnection() async {
         let key = settings.cleanTMDBKey
         guard !key.isEmpty else { return }
@@ -920,7 +965,7 @@ struct SettingsView: View {
         } catch {
             isTestingTMDB = false
             tmdbTestSucceeded = false
-            tmdbTestMessage = error.localizedDescription
+            tmdbTestMessage = formattedNetworkError(error)
         }
     }
 
@@ -955,7 +1000,7 @@ struct SettingsView: View {
         } catch {
             isTestingStremio = false
             stremioTestSucceeded = false
-            stremioTestMessage = error.localizedDescription
+            stremioTestMessage = formattedNetworkError(error)
         }
     }
 
@@ -992,7 +1037,7 @@ struct SettingsView: View {
         } catch {
             isTestingMagnet = false
             magnetTestSucceeded = false
-            magnetTestMessage = error.localizedDescription
+            magnetTestMessage = formattedNetworkError(error)
         }
     }
 
@@ -1022,10 +1067,21 @@ struct SettingsView: View {
     }
 
     private func resetLibrary() {
+        TorrentCacheService.shared.invalidateAll()
         for item in libraryItems {
             modelContext.delete(item)
         }
         try? modelContext.save()
         Haptics.success()
     }
+}
+
+private struct SettingsActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

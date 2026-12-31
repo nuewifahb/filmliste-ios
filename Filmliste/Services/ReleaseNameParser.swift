@@ -61,10 +61,84 @@ public struct ReleaseSpecs: Hashable, Sendable {
     }
 }
 
-// MARK: - Release Name Parser
+// MARK: - Thread-Safe Memoization Box
+private final class ReleaseSpecsBox: NSObject {
+    let specs: ReleaseSpecs
+    init(_ specs: ReleaseSpecs) {
+        self.specs = specs
+    }
+}
+
+private final class SendableReleaseSpecsCache: @unchecked Sendable {
+    let storage: NSCache<NSString, ReleaseSpecsBox> = {
+        let cache = NSCache<NSString, ReleaseSpecsBox>()
+        cache.countLimit = 1024
+        return cache
+    }()
+}
+
+// MARK: - Release Name Parser (Precompiled Regexes + NSCache Memoization)
 public enum ReleaseNameParser {
+    private static let memoCache = SendableReleaseSpecsCache()
+    private static let tokenSplitSet = CharacterSet(charactersIn: " .-+/,;|:")
+    private static let stremioStatsMarkers: [String] = ["👤", "💾", "⚙️", "⚙", "📦", "🌱", "👥", "🔗", "🔎"]
+
+    // MARK: Pre-Compiled Static NSRegularExpression Constants
+    private static let regex4KUHD = compile(#"\b(?:4k|uhd)\b"#)
+    private static let regexWebDL = compile(#"\bweb[-. ]?dl\b"#)
+    private static let regexWebRip = compile(#"\bweb[-. ]?rip\b"#)
+    private static let regexBluRay = compile(#"\bblu[-. ]?ray\b"#)
+    /// Matches `WEB` ONLY in release-source context (e.g. `AMZN.WEB`, `NF.WEB`, `WEB.H264`, `WEB.x265`), NEVER bare title word `"Web"` (*Madame Web*).
+    private static let regexContextualWeb = compile(
+        #"\b(?:(?:amzn|nf|atvp|dsnp|hmax|max|pcok|pmtp|stan|crav|hulu|it|bcore|mubi)[. -]+web|web[. -]+(?:h\.?26[45]|x26[45]|hevc|avc|av1|ddp|eac-?3|aac|ac-?3|2160p|1080p|720p|hdr|dv|dovi))\b"#
+    )
+    private static let regexH265 = compile(#"\bh[. ]?265\b"#)
+    private static let regexH264 = compile(#"\bh[. ]?264\b"#)
+    private static let regexDolbyVision = compile(#"\bdolby[. -]?vision\b"#)
+    private static let regexHDR10Plus = compile(#"\bhdr10\+"#)
+    private static let regexHDR10 = compile(#"\bhdr10\b"#)
+
+    // Channel regexes with negative lookahead for storage units (`5.1 GB`, `7.1 GB`, `2.0 GB`)
+    private static let regexChannel71 = compile(#"(?:^|[^0-9])7[. ]1(?![0-9]|\s*(?:gb|gib|mb|mib|tb|tib|kb|kib)\b)"#)
+    private static let regexChannel51 = compile(#"(?:^|[^0-9])5[. ]1(?![0-9]|\s*(?:gb|gib|mb|mib|tb|tib|kb|kib)\b)"#)
+    private static let regexChannel20 = compile(#"(?:^|[^0-9])2[. ]0(?![0-9]|\s*(?:gb|gib|mb|mib|tb|tib|kb|kib)\b)"#)
+
+    private static let regexTrueHD = compile(#"\btrue[-. ]?hd\b"#)
+    private static let regexDTSHD = compile(#"\bdts[-. ]?hd(?:[-. ]?ma)?\b"#)
+    private static let regexDTSX = compile(#"\bdts[-. ]?x\b"#)
+    private static let regexLPCM = compile(#"\bl?pcm(?:\s|\.|-)?\d"#)
+    private static let regexDDP = compile(#"\b(?:ddp\d|eac-?3|dd\+)"#)
+    private static let regexAC3 = compile(#"\b(?:ac-?3|dd[ .-]?(?:5[. ]?1|2[. ]?0|7[. ]?1))\b"#)
+    private static let regexAAC = compile(#"\baac\s*[25][. ]?[01]\b"#)
+
+    private static let regexExtendedCut = compile(#"\bextended(?:\s+|\.)?(?:cut|edition)\b"#)
+    private static let regexDirectorsCut = compile(#"\bdirector'?s?[ .-]?(?:cut|edition)\b"#)
+    private static let regexOpenMatte = compile(#"\bopen[ .-]?matte\b"#)
+
+    private static let regexDualAudio = compile(#"\bdual[ .-]?audio\b"#)
+    private static let regexGerman = compile(#"\bger(?:man)?\b"#)
+
+    private static let regexSeasonRangeS = compile(#"\bS0*(\d{1,2})\s*[-–~]\s*S?0*(\d{1,2})\b"#)
+    private static let regexSeasonRangeWord = compile(#"\b(?:Season|Staffel)s?\s*0*(\d{1,2})\s*[-–~]\s*0*(\d{1,2})\b"#)
+    private static let regexEpisodeToken = compile(#"\b(?:S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{1,2}|E\d{1,3}|EP(?:ISODE)?\s*\d{1,3})\b"#)
+    private static let regexCompleteSeries = compile(#"\bcomplete[ .-]?series\b"#)
+    private static let regexSingleSeasonS = compile(#"\bS0*(\d{1,2})\b"#)
+    private static let regexSingleSeasonWord = compile(#"\b(?:Season|Staffel)\s*0*(\d{1,2})\b"#)
+
+    private static func compile(_ pattern: String) -> NSRegularExpression {
+        // Guaranteed valid static patterns
+        try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+
     public static func parse(_ rawTitle: String) -> ReleaseSpecs {
-        let normalized = rawTitle
+        let cacheKey = rawTitle as NSString
+        if let cached = memoCache.storage.object(forKey: cacheKey) {
+            return cached.specs
+        }
+
+        // Strip Stremio stats segments (👤 seeders / 💾 file size / ⚙️ tracker) before parsing specs
+        let cleanedInput = stripMetadataStatsSegments(from: rawTitle)
+        let normalized = cleanedInput
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "[", with: " ")
             .replacingOccurrences(of: "]", with: " ")
@@ -120,7 +194,7 @@ public enum ReleaseNameParser {
             seasonPackLabel: seasonPackLabel
         )
 
-        return ReleaseSpecs(
+        let specs = ReleaseSpecs(
             resolution: resolution,
             source: source,
             videoCodec: videoCodec,
@@ -132,23 +206,129 @@ public enum ReleaseNameParser {
             badges: badges,
             qualityScore: score
         )
+
+        memoCache.storage.setObject(ReleaseSpecsBox(specs), forKey: cacheKey)
+        return specs
     }
 
-    // MARK: - Tokenization Helpers
+    // MARK: - TV Episode & Season Pack Filter Helpers (Used by MagnetLinkSectionView)
+    public static func containsEpisodeToken(in text: String) -> Bool {
+        matches(regexEpisodeToken, in: text)
+    }
+
+    public static func matchesTargetSeason(_ targetSeason: Int, in text: String) -> Bool {
+        guard targetSeason > 0 else { return false }
+
+        // 1. Check multi-season ranges like S01-S05, S01–S05, Season 1-5
+        for rangeRegex in [regexSeasonRangeS, regexSeasonRangeWord] {
+            for groups in allCaptureGroups(of: rangeRegex, in: text) where groups.count == 2 {
+                if let s1 = Int(groups[0]), let s2 = Int(groups[1]), s2 >= s1 {
+                    if targetSeason >= s1 && targetSeason <= s2 {
+                        return true
+                    }
+                }
+            }
+        }
+
+        // 2. Check exact single season numbers with strict word boundaries (Season 1 != Season 10)
+        for groups in allCaptureGroups(of: regexSingleSeasonS, in: text) {
+            if let s = groups.first.flatMap({ Int($0) }), s == targetSeason {
+                return true
+            }
+        }
+        for groups in allCaptureGroups(of: regexSingleSeasonWord, in: text) {
+            if let s = groups.first.flatMap({ Int($0) }), s == targetSeason {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    // MARK: - Pre-Cleaning & Regex Helpers
+    private static func stripMetadataStatsSegments(from input: String) -> String {
+        let lines = input.components(separatedBy: .newlines)
+        var kept: [String] = []
+        kept.reserveCapacity(lines.count)
+
+        for line in lines {
+            var earliestCut: String.Index?
+            for marker in stremioStatsMarkers {
+                if let range = line.range(of: marker) {
+                    if let current = earliestCut {
+                        if range.lowerBound < current {
+                            earliestCut = range.lowerBound
+                        }
+                    } else {
+                        earliestCut = range.lowerBound
+                    }
+                }
+            }
+            if let cut = earliestCut {
+                let prefix = String(line[..<cut]).trimmingCharacters(in: .whitespaces)
+                if !prefix.isEmpty {
+                    kept.append(prefix)
+                }
+            } else {
+                kept.append(line)
+            }
+        }
+        return kept.joined(separator: " ")
+    }
+
     private static func tokenize(_ lower: String) -> Set<String> {
-        let splitChars = CharacterSet(charactersIn: " .-+/,;|:")
-        let parts = lower.components(separatedBy: splitChars).filter { !$0.isEmpty }
+        let parts = lower.components(separatedBy: tokenSplitSet).filter { !$0.isEmpty }
         return Set(parts)
     }
 
-    private static func matchesRegex(_ pattern: String, in text: String) -> Bool {
-        text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, options: [], range: nsRange) != nil
+    }
+
+    private static func firstCaptureGroups(of regex: NSRegularExpression, in text: String) -> [String]? {
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
+              match.numberOfRanges > 1 else {
+            return nil
+        }
+        var groups: [String] = []
+        groups.reserveCapacity(match.numberOfRanges - 1)
+        for idx in 1..<match.numberOfRanges {
+            let groupRange = match.range(at: idx)
+            guard groupRange.location != NSNotFound,
+                  let swiftRange = Range(groupRange, in: text) else { continue }
+            groups.append(String(text[swiftRange]))
+        }
+        return groups
+    }
+
+    private static func allCaptureGroups(of regex: NSRegularExpression, in text: String) -> [[String]] {
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = regex.matches(in: text, options: [], range: nsRange)
+        guard !matches.isEmpty else { return [] }
+
+        var output: [[String]] = []
+        output.reserveCapacity(matches.count)
+        for match in matches where match.numberOfRanges > 1 {
+            var groups: [String] = []
+            for idx in 1..<match.numberOfRanges {
+                let groupRange = match.range(at: idx)
+                guard groupRange.location != NSNotFound,
+                      let swiftRange = Range(groupRange, in: text) else { continue }
+                groups.append(String(text[swiftRange]))
+            }
+            if !groups.isEmpty {
+                output.append(groups)
+            }
+        }
+        return output
     }
 
     // MARK: - Resolution
     private static func detectResolution(lower: String, tokens: Set<String>) -> String? {
         if tokens.contains("2160p") || tokens.contains("4k") || tokens.contains("uhd")
-            || lower.contains("2160p") || matchesRegex(#"\b(4k|uhd)\b"#, in: lower) {
+            || lower.contains("2160p") || matches(regex4KUHD, in: lower) {
             return "4K UHD"
         }
         if tokens.contains("1080p") || tokens.contains("1080i") || lower.contains("1080p") {
@@ -168,19 +348,19 @@ public enum ReleaseNameParser {
         if tokens.contains("remux") || lower.contains("bdremux") || lower.contains("uhd.remux") || lower.contains("uhd remux") {
             return "BluRay Remux"
         }
-        if matchesRegex(#"\bweb[-. ]?dl\b"#, in: lower) || tokens.contains("webdl") {
+        if matches(regexWebDL, in: lower) || tokens.contains("webdl") {
             return "WEB-DL"
         }
-        if matchesRegex(#"\bweb[-. ]?rip\b"#, in: lower) || tokens.contains("webrip") {
+        if matches(regexWebRip, in: lower) || tokens.contains("webrip") {
             return "WEBRip"
         }
         if tokens.contains("bdrip") || tokens.contains("brrip") {
             return "BDRip"
         }
-        if matchesRegex(#"\bblu[-. ]?ray\b"#, in: lower) || tokens.contains("bluray") || tokens.contains("uhdbluray") || tokens.contains("bdmv") {
+        if matches(regexBluRay, in: lower) || tokens.contains("bluray") || tokens.contains("uhdbluray") || tokens.contains("bdmv") {
             return "BluRay"
         }
-        if tokens.contains("web") {
+        if matches(regexContextualWeb, in: lower) {
             return "WEB-DL"
         }
         if tokens.contains("hdtv") || tokens.contains("pdtv") {
@@ -195,11 +375,11 @@ public enum ReleaseNameParser {
             return "AV1"
         }
         if tokens.contains("hevc") || tokens.contains("x265") || tokens.contains("h265")
-            || matchesRegex(#"\bh[. ]?265\b"#, in: lower) {
+            || matches(regexH265, in: lower) {
             return "HEVC / x265"
         }
         if tokens.contains("x264") || tokens.contains("h264") || tokens.contains("avc")
-            || matchesRegex(#"\bh[. ]?264\b"#, in: lower) {
+            || matches(regexH264, in: lower) {
             return "x264 / AVC"
         }
         return nil
@@ -210,17 +390,17 @@ public enum ReleaseNameParser {
         var result: [String] = []
         let hasDolbyVision = tokens.contains("dovi")
             || tokens.contains("dv")
-            || matchesRegex(#"\bdolby[. -]?vision\b"#, in: lower)
+            || matches(regexDolbyVision, in: lower)
         if hasDolbyVision {
             result.append("Dolby Vision")
         }
 
         let hasHDR10Plus = lower.contains("hdr10+")
             || lower.contains("hdr10plus")
-            || matchesRegex(#"\bhdr10\+"#, in: lower)
+            || matches(regexHDR10Plus, in: lower)
         if hasHDR10Plus {
             result.append("HDR10+")
-        } else if tokens.contains("hdr10") || tokens.contains("hdr") || matchesRegex(#"\bhdr10\b"#, in: lower) {
+        } else if tokens.contains("hdr10") || tokens.contains("hdr") || matches(regexHDR10, in: lower) {
             result.append("HDR10")
         }
         return result
@@ -230,22 +410,22 @@ public enum ReleaseNameParser {
     private static func detectAudio(lower: String, tokens: Set<String>) -> [String] {
         var result: [String] = []
 
-        let has71 = matchesRegex(#"(?:^|[^0-9])7[. ]1(?:[^0-9]|$)"#, in: lower)
-        let has51 = matchesRegex(#"(?:^|[^0-9])5[. ]1(?:[^0-9]|$)"#, in: lower)
-        let has20 = matchesRegex(#"(?:^|[^0-9])2[. ]0(?:[^0-9]|$)"#, in: lower)
+        let has71 = matches(regexChannel71, in: lower)
+        let has51 = matches(regexChannel51, in: lower)
+        let has20 = matches(regexChannel20, in: lower)
         let channelSuffix: String? = has71 ? "7.1" : (has51 ? "5.1" : (has20 ? "2.0" : nil))
 
         let hasAtmos = tokens.contains("atmos")
-        let hasTrueHD = tokens.contains("truehd") || matchesRegex(#"\btrue[-. ]?hd\b"#, in: lower)
-        let hasDTSHDMA = matchesRegex(#"\bdts[-. ]?hd(?:[-. ]?ma)?\b"#, in: lower) || tokens.contains("dtshd")
-        let hasDTSX = matchesRegex(#"\bdts[-. ]?x\b"#, in: lower)
-        let hasLPCM = tokens.contains("lpcm") || tokens.contains("pcm") || matchesRegex(#"\bl?pcm(?:\s|\.|-)?\d"#, in: lower)
+        let hasTrueHD = tokens.contains("truehd") || matches(regexTrueHD, in: lower)
+        let hasDTSHDMA = matches(regexDTSHD, in: lower) || tokens.contains("dtshd")
+        let hasDTSX = matches(regexDTSX, in: lower)
+        let hasLPCM = tokens.contains("lpcm") || tokens.contains("pcm") || matches(regexLPCM, in: lower)
         let hasDDP = tokens.contains("ddp") || tokens.contains("eac3") || tokens.contains("dd+")
-            || matchesRegex(#"\b(ddp\d|eac-?3|dd\+)"#, in: lower)
-        let hasAC3 = tokens.contains("ac3") || tokens.contains("dd") || matchesRegex(#"\bdd\s*[52][. ]?[10]\b"#, in: lower)
+            || matches(regexDDP, in: lower)
+        let hasAC3 = tokens.contains("ac3") || matches(regexAC3, in: lower)
         let hasDTS = tokens.contains("dts") && !hasDTSHDMA && !hasDTSX
         let hasFLAC = tokens.contains("flac")
-        let hasAAC = tokens.contains("aac") || matchesRegex(#"\baac\s*[25][. ]?[01]\b"#, in: lower)
+        let hasAAC = tokens.contains("aac") || matches(regexAAC, in: lower)
         let hasOpus = tokens.contains("opus")
 
         var channelConsumed = false
@@ -298,7 +478,7 @@ public enum ReleaseNameParser {
             result.append(attachChannel(to: "AAC"))
         }
 
-        // Only emit bare channel tag when NO codec matched at all
+        // Only emit bare channel tag when NO codec matched at all (already protected against `5.1 GB` / `7.1 GB`)
         if !channelConsumed, result.isEmpty, let ch = channelSuffix {
             result.append(ch)
         }
@@ -309,16 +489,16 @@ public enum ReleaseNameParser {
     // MARK: - Editions
     private static func detectEditions(lower: String, tokens: Set<String>) -> [String] {
         var result: [String] = []
-        if matchesRegex(#"\bextended(?:\s+|\.)?(?:cut|edition)?\b"#, in: lower) {
+        if matches(regexExtendedCut, in: lower) {
             result.append("Extended Cut")
         }
-        if matchesRegex(#"\bdirector'?s?[ .-]?(?:cut|edition)\b"#, in: lower) || tokens.contains("dc") {
+        if matches(regexDirectorsCut, in: lower) {
             result.append("Director's Cut")
         }
         if tokens.contains("imax") {
             result.append("IMAX")
         }
-        if matchesRegex(#"\bopen[ .-]?matte\b"#, in: lower) {
+        if matches(regexOpenMatte, in: lower) {
             result.append("Open Matte")
         }
         if tokens.contains("remastered") || tokens.contains("4kremastered") {
@@ -338,7 +518,7 @@ public enum ReleaseNameParser {
             || lower.contains("multi audio")
             || lower.contains("dual audio")
             || lower.contains("multi subs")
-            || matchesRegex(#"\bdual[ .-]?audio\b"#, in: lower) {
+            || matches(regexDualAudio, in: lower) {
             result.append("MULTI")
         }
         if tokens.contains("german")
@@ -347,7 +527,7 @@ public enum ReleaseNameParser {
             || raw.contains("🇩🇪")
             || raw.contains("🇨🇭")
             || raw.contains("🇦🇹")
-            || matchesRegex(#"\bger(?:man)?\b"#, in: lower) {
+            || matches(regexGerman, in: lower) {
             result.append("DE")
         }
         if tokens.contains("english")
@@ -362,64 +542,41 @@ public enum ReleaseNameParser {
     // MARK: - TV Season Pack Label
     private static func detectSeasonPack(raw: String, lower: String, tokens: Set<String>) -> String? {
         // Multi-season range like S01-S05, S01-05, Season 1-5
-        if let rangeMatch = firstCaptureGroups(
-            pattern: #"\bS(\d{1,2})\s*[-–~]\s*S?(\d{1,2})\b"#,
-            in: raw
-        ), rangeMatch.count == 2,
+        if let rangeMatch = firstCaptureGroups(of: regexSeasonRangeS, in: raw),
+           rangeMatch.count == 2,
            let s1 = Int(rangeMatch[0]), let s2 = Int(rangeMatch[1]), s2 > s1 {
             return String(format: "S%02d–S%02d", s1, s2)
         }
 
-        if let seasonRange = firstCaptureGroups(
-            pattern: #"\b(?:Season|Staffel)s?\s*(\d{1,2})\s*[-–~]\s*(\d{1,2})\b"#,
-            in: raw
-        ), seasonRange.count == 2,
+        if let seasonRange = firstCaptureGroups(of: regexSeasonRangeWord, in: raw),
+           seasonRange.count == 2,
            let s1 = Int(seasonRange[0]), let s2 = Int(seasonRange[1]), s2 > s1 {
             return String(format: "S%02d–S%02d", s1, s2)
         }
 
-        // Complete series pack without single episode marker
-        let hasEpisodeTag = matchesRegex(#"\bS\d{1,2}E\d{1,3}\b"#, in: raw)
+        let hasEpisodeTag = matches(regexEpisodeToken, in: raw)
         if !hasEpisodeTag && (tokens.contains("complete") || tokens.contains("komplett")
-            || matchesRegex(#"\bcomplete[ .-]?series\b"#, in: lower)) {
-            if let singleSeason = firstCaptureGroups(pattern: #"\bS(\d{1,2})\b"#, in: raw),
-               let s = singleSeason.first.flatMap({ Int($0) }) {
+            || matches(regexCompleteSeries, in: lower)) {
+            if let singleSeason = firstCaptureGroups(of: regexSingleSeasonS, in: raw),
+               let s = singleSeason.first.flatMap({ Int($0) }), s > 0 {
                 return String(format: "S%02d", s)
             }
             return "Komplett"
         }
 
-        // Single season pack (S01 / Season 1 / Staffel 1 without E01)
+        // Single season pack (S01 / Season 1 / Staffel 1 without episode token)
         if !hasEpisodeTag {
-            if let single = firstCaptureGroups(pattern: #"\bS(\d{1,2})\b"#, in: raw),
+            if let single = firstCaptureGroups(of: regexSingleSeasonS, in: raw),
                let s = single.first.flatMap({ Int($0) }), s > 0 {
                 return String(format: "S%02d", s)
             }
-            if let wordSeason = firstCaptureGroups(pattern: #"\b(?:Season|Staffel)\s*(\d{1,2})\b"#, in: raw),
+            if let wordSeason = firstCaptureGroups(of: regexSingleSeasonWord, in: raw),
                let s = wordSeason.first.flatMap({ Int($0) }), s > 0 {
                 return String(format: "S%02d", s)
             }
         }
 
         return nil
-    }
-
-    private static func firstCaptureGroups(pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
-              match.numberOfRanges > 1 else {
-            return nil
-        }
-        var groups: [String] = []
-        for idx in 1..<match.numberOfRanges {
-            let groupRange = match.range(at: idx)
-            guard let swiftRange = Range(groupRange, in: text) else { continue }
-            groups.append(String(text[swiftRange]))
-        }
-        return groups
     }
 
     // MARK: - Quality Score

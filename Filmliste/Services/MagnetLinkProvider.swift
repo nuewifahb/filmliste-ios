@@ -32,8 +32,17 @@ struct MagnetSearchQuery: Hashable, Sendable {
     }
 }
 
+// MARK: - Pre-Parsed Row Wrapper (Avoids Repeated Regex Evaluation During Rendering/Sorting)
+struct ParsedMagnetRow: Identifiable, Sendable {
+    let item: MagnetLinkItem
+    let specs: ReleaseSpecs
+
+    var id: String { item.id }
+}
+
 // MARK: - Magnet Sort Option
 enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
+    case defaultOrder
     case bestQuality
     case mostSeeders
     case smallestSize
@@ -43,6 +52,7 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
     @MainActor
     var localizedTitle: String {
         switch self {
+        case .defaultOrder: return L10n.magnetSortDefault
         case .bestQuality: return L10n.magnetSortBest
         case .mostSeeders: return L10n.magnetSortSeeders
         case .smallestSize: return L10n.magnetSortSize
@@ -51,6 +61,7 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
 
     var symbol: String {
         switch self {
+        case .defaultOrder: return "list.number"
         case .bestQuality: return "sparkles"
         case .mostSeeders: return "arrow.up.circle"
         case .smallestSize: return "internaldrive"
@@ -58,8 +69,9 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Quality score that heavily penalizes dead (0 seeder) releases so live torrents always rank first.
-    static func effectiveQualityScore(for item: MagnetLinkItem) -> Int {
-        var score = ReleaseNameParser.parse(item.metadataParseInput).qualityScore
+    static func effectiveQualityScore(for item: MagnetLinkItem, specs: ReleaseSpecs? = nil) -> Int {
+        let resolvedSpecs = specs ?? ReleaseNameParser.parse(item.metadataParseInput)
+        var score = resolvedSpecs.qualityScore
         if let seeders = item.seeders {
             if seeders == 0 {
                 score -= 10_000
@@ -74,36 +86,46 @@ enum MagnetSortOption: String, CaseIterable, Identifiable, Sendable {
 
     func sort(_ items: [MagnetLinkItem]) -> [MagnetLinkItem] {
         switch self {
+        case .defaultOrder:
+            return items
+        case .bestQuality, .mostSeeders, .smallestSize:
+            let rows = items.map { ParsedMagnetRow(item: $0, specs: ReleaseNameParser.parse($0.metadataParseInput)) }
+            return sortParsed(rows).map { $0.item }
+        }
+    }
+
+    func sortParsed(_ rows: [ParsedMagnetRow]) -> [ParsedMagnetRow] {
+        switch self {
+        case .defaultOrder:
+            return rows
         case .bestQuality:
-            return items.sorted { lhs, rhs in
-                let lScore = Self.effectiveQualityScore(for: lhs)
-                let rScore = Self.effectiveQualityScore(for: rhs)
+            return rows.sorted { lhs, rhs in
+                let lScore = Self.effectiveQualityScore(for: lhs.item, specs: lhs.specs)
+                let rScore = Self.effectiveQualityScore(for: rhs.item, specs: rhs.specs)
                 if lScore != rScore { return lScore > rScore }
-                let lSeed = lhs.seeders ?? -1
-                let rSeed = rhs.seeders ?? -1
+                let lSeed = lhs.item.seeders ?? -1
+                let rSeed = rhs.item.seeders ?? -1
                 if lSeed != rSeed { return lSeed > rSeed }
-                return lhs.resolvedSizeBytes > rhs.resolvedSizeBytes
+                return lhs.item.resolvedSizeBytes > rhs.item.resolvedSizeBytes
             }
         case .mostSeeders:
-            return items.sorted { lhs, rhs in
-                let lSeed = lhs.seeders ?? -1
-                let rSeed = rhs.seeders ?? -1
+            return rows.sorted { lhs, rhs in
+                let lSeed = lhs.item.seeders ?? -1
+                let rSeed = rhs.item.seeders ?? -1
                 if lSeed != rSeed { return lSeed > rSeed }
-                let lScore = ReleaseNameParser.parse(lhs.metadataParseInput).qualityScore
-                let rScore = ReleaseNameParser.parse(rhs.metadataParseInput).qualityScore
-                return lScore > rScore
+                return lhs.specs.qualityScore > rhs.specs.qualityScore
             }
         case .smallestSize:
-            return items.sorted { lhs, rhs in
-                let lZero = (lhs.seeders == 0)
-                let rZero = (rhs.seeders == 0)
+            return rows.sorted { lhs, rhs in
+                let lZero = (lhs.item.seeders == 0)
+                let rZero = (rhs.item.seeders == 0)
                 if lZero != rZero { return !lZero }
-                let lBytes = lhs.resolvedSizeBytes
-                let rBytes = rhs.resolvedSizeBytes
+                let lBytes = lhs.item.resolvedSizeBytes
+                let rBytes = rhs.item.resolvedSizeBytes
                 if lBytes == 0 && rBytes > 0 { return false }
                 if rBytes == 0 && lBytes > 0 { return true }
                 if lBytes != rBytes { return lBytes < rBytes }
-                return (lhs.seeders ?? 0) > (rhs.seeders ?? 0)
+                return (lhs.item.seeders ?? 0) > (rhs.item.seeders ?? 0)
             }
         }
     }
@@ -124,13 +146,20 @@ enum MagnetProviderError: LocalizedError {
     case malformedPayload
 
     var errorDescription: String? {
+        let isEN = UserDefaults.standard.string(forKey: "filmliste.appLanguage") == "en"
         switch self {
         case .invalidEndpointURL:
-            return "Ungültige Indexer-URL in den Einstellungen."
+            return isEN
+                ? "Invalid indexer URL in Settings."
+                : "Ungültige Indexer-URL in den Einstellungen."
         case .badHTTPStatus(let status):
-            return "Magnet-Indexer antwortete mit HTTP \(status)."
+            return isEN
+                ? "Torrent indexer returned HTTP \(status)."
+                : "Torrent-Indexer antwortete mit HTTP \(status)."
         case .malformedPayload:
-            return "Antwort des Magnet-Indexers konnte nicht gelesen werden."
+            return isEN
+                ? "Could not read torrent indexer response."
+                : "Antwort des Torrent-Indexers konnte nicht gelesen werden."
         }
     }
 }

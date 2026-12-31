@@ -2,23 +2,16 @@ import SwiftUI
 import UIKit
 
 /// Silky 120fps, zero-lag 10-star Cinema Yellow rating control supporting 0.5-star increments (0.5...10.0).
-/// Isolates scrubbing state locally so dragging NEVER writes to SwiftData or re-renders the parent Detail View.
-/// Commits to SwiftData exactly once on gesture end, tap, `-0.5`/`+0.5`, or clear.
+/// Uses iOS 18+ `UIGestureRecognizerRepresentable` (`UIPanGestureRecognizer` + `UITapGestureRecognizer`)
+/// so vertical scroll gestures pass directly to `ScrollView` with zero hitching while horizontal scrubbing locks cleanly.
 struct StarRatingView: View {
     let committedRating: Double?
     let onCommit: (Double?) -> Void
 
-    private enum DragAxis {
-        case horizontal
-        case vertical
-    }
-
     @State private var displayRating: Double?
     @State private var starRowWidth: CGFloat = 0
     @State private var isScrubbing: Bool = false
-    @State private var lockedAxis: DragAxis? = nil
     @State private var lastHalfStep: Int? = nil
-    @State private var selectionGenerator = UISelectionFeedbackGenerator()
 
     init(committedRating: Double?, onCommit: @escaping (Double?) -> Void) {
         self.committedRating = committedRating
@@ -93,9 +86,11 @@ struct StarRatingView: View {
 
                     if displayRating != nil {
                         Button {
-                            selectionGenerator.selectionChanged()
+                            Haptics.selection()
                             displayRating = nil
-                            onCommit(nil)
+                            if committedRating != nil {
+                                onCommit(nil)
+                            }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 20, weight: .medium))
@@ -108,7 +103,7 @@ struct StarRatingView: View {
                 }
             }
 
-            // Lightweight 10-Star Vector Row (measured via onGeometryChange — zero GeometryReader layout loops!)
+            // Lightweight 10-Star Vector Row
             let iconPointSize = resolvedIconSize(for: starRowWidth)
 
             HStack(spacing: 4) {
@@ -116,7 +111,7 @@ struct StarRatingView: View {
                     Image(systemName: starSymbol(for: starIndex))
                         .font(.system(size: iconPointSize, weight: .semibold))
                         .foregroundStyle(starColor(for: starIndex))
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .frame(maxWidth: .infinity, minHeight: 38)
                 }
             }
             .contentShape(Rectangle())
@@ -127,57 +122,49 @@ struct StarRatingView: View {
                     starRowWidth = newWidth
                 }
             }
-            .onTapGesture(coordinateSpace: .local) { location in
-                let tapped = quantizedRating(for: location.x, width: starRowWidth)
-                selectionGenerator.prepare()
-                selectionGenerator.selectionChanged()
-                var tx = Transaction(animation: nil)
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    displayRating = tapped
-                }
-                onCommit(tapped)
-            }
             .gesture(
-                DragGesture(minimumDistance: 7, coordinateSpace: .local)
-                    .onChanged { value in
-                        if lockedAxis == nil {
-                            if abs(value.translation.width) >= abs(value.translation.height) * 0.85 {
-                                lockedAxis = .horizontal
-                                isScrubbing = true
-                                selectionGenerator.prepare()
-                                lastHalfStep = displayRating.map { Int(($0 * 2.0).rounded()) }
-                            } else {
-                                lockedAxis = .vertical
-                                return
-                            }
+                StarHorizontalPanGesture(
+                    starRowWidth: starRowWidth,
+                    onScrubBegan: { localX, fallbackWidth in
+                        let width = starRowWidth > 1 ? starRowWidth : fallbackWidth
+                        guard let candidate = Self.quantizedRating(for: localX, width: width) else { return }
+                        isScrubbing = true
+                        let halfStep = Int((candidate * 2.0).rounded())
+                        let previousStep = displayRating.map { Int(($0 * 2.0).rounded()) }
+                        lastHalfStep = halfStep
+                        if halfStep != previousStep {
+                            applyDisplayRatingWithoutAnimation(candidate)
+                            Haptics.selection()
                         }
-
-                        guard lockedAxis == .horizontal else { return }
-
-                        let candidate = quantizedRating(for: value.location.x, width: starRowWidth)
+                    },
+                    onScrubChanged: { localX, fallbackWidth in
+                        let width = starRowWidth > 1 ? starRowWidth : fallbackWidth
+                        guard let candidate = Self.quantizedRating(for: localX, width: width) else { return }
                         let halfStep = Int((candidate * 2.0).rounded())
                         guard halfStep != lastHalfStep else { return }
-
                         lastHalfStep = halfStep
-                        var tx = Transaction(animation: nil)
-                        tx.disablesAnimations = true
-                        withTransaction(tx) {
-                            displayRating = candidate
-                        }
-                        selectionGenerator.selectionChanged()
-                        selectionGenerator.prepare()
-                    }
-                    .onEnded { _ in
-                        let shouldCommit = (lockedAxis == .horizontal)
+                        applyDisplayRatingWithoutAnimation(candidate)
+                        Haptics.selection()
+                    },
+                    onScrubEnded: {
                         let finalValue = displayRating
-                        lockedAxis = nil
                         isScrubbing = false
                         lastHalfStep = nil
-                        if shouldCommit {
-                            onCommit(finalValue)
-                        }
+                        commitIfChanged(finalValue)
                     }
+                )
+            )
+            .gesture(
+                StarTapGesture(
+                    starRowWidth: starRowWidth,
+                    onTapLocation: { localX, fallbackWidth in
+                        let width = starRowWidth > 1 ? starRowWidth : fallbackWidth
+                        guard let tapped = Self.quantizedRating(for: localX, width: width) else { return }
+                        applyDisplayRatingWithoutAnimation(tapped)
+                        Haptics.selection()
+                        commitIfChanged(tapped)
+                    }
+                )
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L10n.ratingSliderA11y)
@@ -237,9 +224,29 @@ struct StarRatingView: View {
             : AppTheme.textTertiary.opacity(0.50)
     }
 
+    private func applyDisplayRatingWithoutAnimation(_ value: Double?) {
+        var tx = Transaction(animation: nil)
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            displayRating = value
+        }
+    }
+
+    private func commitIfChanged(_ finalValue: Double?) {
+        switch (finalValue, committedRating) {
+        case (.none, .none):
+            return
+        case let (lhs?, rhs?) where abs(lhs - rhs) < 0.001:
+            return
+        default:
+            onCommit(finalValue)
+        }
+    }
+
     /// Pure O(1) mapping from horizontal touch x-coordinate to 0.5...10.0 rating in 0.5 steps.
-    private func quantizedRating(for x: CGFloat, width: CGFloat) -> Double {
-        guard width > 1 else { return 5.0 }
+    /// Returns `nil` when `width <= 1` so `5.0` is NEVER fabricated before layout finishes.
+    static func quantizedRating(for x: CGFloat, width: CGFloat) -> Double? {
+        guard width > 1 else { return nil }
         let clampedX = min(max(0, x), width)
         let rawStep = Int(((clampedX / width) * 20.0).rounded(.up))
         let clampedStep = min(20, max(1, rawStep))
@@ -250,10 +257,77 @@ struct StarRatingView: View {
         let base = displayRating ?? (delta > 0 ? 6.5 : 7.5)
         let target = RatingFormatter.snap(base + delta)
         guard displayRating == nil || abs((displayRating ?? 0) - target) > 0.001 else { return }
-        selectionGenerator.prepare()
-        selectionGenerator.selectionChanged()
+        Haptics.selection()
         displayRating = target
-        onCommit(target)
+        commitIfChanged(target)
+    }
+}
+
+// MARK: - iOS 18+ UIKit Horizontal Scrubbing Pan Gesture Bridge
+/// Immediately fails on vertical pans (`abs(velocity.x) <= abs(velocity.y)`) so `ScrollView` scrolls natively without delay.
+private struct StarHorizontalPanGesture: UIGestureRecognizerRepresentable {
+    let starRowWidth: CGFloat
+    let onScrubBegan: (CGFloat, CGFloat) -> Void
+    let onScrubChanged: (CGFloat, CGFloat) -> Void
+    let onScrubEnded: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {}
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let localX = context.converter.localLocation.x
+        let fallbackWidth = recognizer.view?.bounds.width ?? 0
+
+        switch recognizer.state {
+        case .began:
+            onScrubBegan(localX, fallbackWidth)
+        case .changed:
+            onScrubChanged(localX, fallbackWidth)
+        case .ended, .cancelled, .failed:
+            onScrubEnded()
+        default:
+            break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+    }
+}
+
+// MARK: - iOS 18+ UIKit Single-Tap Gesture Bridge
+private struct StarTapGesture: UIGestureRecognizerRepresentable {
+    let starRowWidth: CGFloat
+    let onTapLocation: (CGFloat, CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let recognizer = UITapGestureRecognizer()
+        recognizer.numberOfTapsRequired = 1
+        recognizer.numberOfTouchesRequired = 1
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UITapGestureRecognizer, context: Context) {}
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        guard recognizer.state == .ended else { return }
+        let localX = context.converter.localLocation.x
+        let fallbackWidth = recognizer.view?.bounds.width ?? 0
+        onTapLocation(localX, fallbackWidth)
     }
 }
 

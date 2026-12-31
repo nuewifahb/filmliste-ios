@@ -6,13 +6,10 @@ struct MediaDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
-    @Query private var allLibraryItems: [Movie]
-
     private let explicitMovie: Movie?
     private let initialDraft: IndexedMediaDraft?
-    private let zoomSourceID: String?
-    private let zoomNamespace: Namespace.ID?
 
+    @State private var matchedSavedMovie: Movie?
     @State private var draftState: IndexedMediaDraft?
     @State private var ambientColor: Color?
     @State private var isLoadingDraftDetails = false
@@ -24,41 +21,38 @@ struct MediaDetailView: View {
     @State private var selectedSeason: Int = 1
     @State private var selectedEpisode: Int = 1
     @State private var didInitSeriesSelection = false
+    @State private var userDidChangeEpisode = false
 
-    init(
-        movie: Movie,
-        zoomSourceID: String? = nil,
-        zoomNamespace: Namespace.ID? = nil
-    ) {
+    // Debounced personal note state (prevents SwiftData save on every keystroke)
+    @State private var noteDraft: String = ""
+    @State private var loadedNoteMovieID: UUID?
+    @State private var noteSaveTask: Task<Void, Never>?
+    @FocusState private var isNoteFocused: Bool
+
+    init(movie: Movie) {
         self.explicitMovie = movie
         self.initialDraft = nil
-        self.zoomSourceID = zoomSourceID
-        self.zoomNamespace = zoomNamespace
+        self._matchedSavedMovie = State(initialValue: nil)
         self._draftState = State(initialValue: nil)
+        self._noteDraft = State(initialValue: movie.userComment)
+        self._loadedNoteMovieID = State(initialValue: movie.id)
     }
 
-    init(
-        draft: IndexedMediaDraft,
-        zoomSourceID: String? = nil,
-        zoomNamespace: Namespace.ID? = nil
-    ) {
+    init(draft: IndexedMediaDraft) {
         self.explicitMovie = nil
         self.initialDraft = draft
-        self.zoomSourceID = zoomSourceID
-        self.zoomNamespace = zoomNamespace
+        self._matchedSavedMovie = State(initialValue: nil)
         self._draftState = State(initialValue: draft)
     }
 
     private var resolvedMovie: Movie? {
         if let explicitMovie {
-            return explicitMovie
+            return (explicitMovie.modelContext != nil && !explicitMovie.isDeleted) ? explicitMovie : nil
         }
-        guard let draft = draftState ?? initialDraft, draft.id > 0 else {
-            return nil
+        if let matchedSavedMovie, matchedSavedMovie.modelContext != nil, !matchedSavedMovie.isDeleted {
+            return matchedSavedMovie
         }
-        return allLibraryItems.first { item in
-            item.tmdbID == draft.id && item.mediaType == draft.mediaType
-        }
+        return nil
     }
 
     private var activeDraft: IndexedMediaDraft? {
@@ -254,7 +248,7 @@ struct MediaDetailView: View {
                     magnetLinksSection
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 88)
+                .padding(.bottom, 28)
             }
         }
         .ignoresSafeArea(edges: .top)
@@ -320,6 +314,8 @@ struct MediaDetailView: View {
             if let movie = resolvedMovie {
                 Button(L10n.deleteEntryAction(movie.title), role: .destructive) {
                     Haptics.medium()
+                    noteSaveTask?.cancel()
+                    matchedSavedMovie = nil
                     modelContext.delete(movie)
                     try? modelContext.save()
                     dismiss()
@@ -328,6 +324,28 @@ struct MediaDetailView: View {
             Button(L10n.cancel, role: .cancel) {}
         } message: {
             Text(L10n.deleteEntryMessage)
+        }
+        .onAppear {
+            lookupSavedMovieForDraftIfNeeded()
+            syncNoteDraftFromMovieIfNeeded()
+        }
+        .onChange(of: resolvedMovie?.id) { _, _ in
+            syncNoteDraftFromMovieIfNeeded()
+        }
+        .onChange(of: isNoteFocused) { _, focused in
+            if !focused {
+                noteSaveTask?.cancel()
+                commitNoteIfNeeded()
+            }
+        }
+        .onChange(of: seasonsList) { _, _ in
+            if !userDidChangeEpisode {
+                initializeSeriesSelection(allowHydrationUpdate: true)
+            }
+        }
+        .onDisappear {
+            noteSaveTask?.cancel()
+            commitNoteIfNeeded()
         }
         .task(id: posterURL) {
             let source = posterURL.isEmpty ? backdropURL : posterURL
@@ -342,79 +360,83 @@ struct MediaDetailView: View {
                 }
             }
         }
-        .task(id: initialDraft?.libraryKey ?? resolvedMovie?.id.uuidString ?? "detail") {
-            initializeSeriesSelectionIfNeeded()
+        .task(id: initialDraft?.libraryKey ?? explicitMovie?.id.uuidString ?? "detail") {
+            lookupSavedMovieForDraftIfNeeded()
+            syncNoteDraftFromMovieIfNeeded()
+            initializeSeriesSelection(allowHydrationUpdate: false)
             await loadFullDetailsIfNeeded()
+            if !userDidChangeEpisode {
+                initializeSeriesSelection(allowHydrationUpdate: true)
+            }
             await autoLoadTorrentsIfNeeded()
         }
     }
 
-    // MARK: - Full-Bleed Stretchy Hero with Poster-Adaptive Ambient Atmosphere
+    // MARK: - Full-Bleed Stretchy Hero with Poster-Adaptive Ambient Atmosphere (Zero GeometryReader!)
     private var fullBleedHeroHeader: some View {
         let baseHeight: CGFloat = 340
         let washColor = ambientColor ?? AppTheme.surfaceElevated
 
         return ZStack(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                let minY = geo.frame(in: .global).minY
-                let stretch = max(0, minY)
-                let height = baseHeight + stretch
+            ZStack {
+                // Ambient poster-extracted color wash seamlessly fading to pure #000000
+                LinearGradient(
+                    colors: [
+                        washColor.opacity(0.88),
+                        washColor.opacity(0.45),
+                        AppTheme.background
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
 
-                ZStack {
-                    // Ambient poster-extracted color wash seamlessly fading to pure #000000
+                if !backdropURL.isEmpty {
+                    CachedPosterView(
+                        urlString: backdropURL,
+                        fallbackTitle: titleText,
+                        cornerRadius: 0,
+                        mediaType: mediaType,
+                        showFallbackTitle: false
+                    )
+                    .opacity(0.72)
+                }
+
+                // Soft top scrim for transparent Liquid Glass back button legibility
+                VStack(spacing: 0) {
                     LinearGradient(
                         colors: [
-                            washColor.opacity(0.88),
-                            washColor.opacity(0.45),
-                            AppTheme.background
+                            Color.black.opacity(0.55),
+                            Color.black.opacity(0.22),
+                            Color.clear
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-
-                    if !backdropURL.isEmpty {
-                        CachedPosterView(
-                            urlString: backdropURL,
-                            fallbackTitle: titleText,
-                            cornerRadius: 0,
-                            mediaType: mediaType,
-                            showFallbackTitle: false
-                        )
-                        .opacity(0.72)
-                    }
-
-                    // Soft top scrim for transparent Liquid Glass back button legibility
-                    VStack(spacing: 0) {
-                        LinearGradient(
-                            colors: [
-                                Color.black.opacity(0.55),
-                                Color.black.opacity(0.22),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 112)
-                        Spacer(minLength: 0)
-                    }
-
-                    // Seamless multi-stop bottom fade into OLED #000000 with subtle ambient tint
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: washColor.opacity(0.22), location: 0.42),
-                            .init(color: Color.black.opacity(0.72), location: 0.76),
-                            .init(color: AppTheme.background, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    .frame(height: 112)
+                    Spacer(minLength: 0)
                 }
-                .frame(width: geo.size.width, height: height)
-                .clipped()
-                .offset(y: -stretch)
+
+                // Seamless multi-stop bottom fade into OLED #000000 with subtle ambient tint
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: washColor.opacity(0.22), location: 0.42),
+                        .init(color: Color.black.opacity(0.72), location: 0.76),
+                        .init(color: AppTheme.background, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
+            .frame(maxWidth: .infinity)
             .frame(height: baseHeight)
+            .clipped()
+            .visualEffect { content, proxy in
+                let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                let stretch = max(0, minY)
+                let scale = 1.0 + (stretch / baseHeight)
+                return content.scaleEffect(x: scale, y: scale, anchor: .bottom)
+            }
 
             // Poster + Title Block
             HStack(alignment: .bottom, spacing: 14) {
@@ -626,6 +648,9 @@ struct MediaDetailView: View {
                         movie.isWatched.toggle()
                         if movie.isWatched {
                             movie.isWatchlist = false
+                            if movie.watchedDate == nil {
+                                movie.watchedDate = .now
+                            }
                             if movie.isSeries {
                                 let regular = movie.seasons.filter { $0.number > 0 }.map { $0.number }
                                 if !regular.isEmpty {
@@ -796,18 +821,8 @@ struct MediaDetailView: View {
                 let completedCount = seasonsList.filter { movie.watchedSeasons.contains($0.number) }.count
 
                 VStack(alignment: .leading, spacing: 6) {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(AppTheme.surfaceElevated)
-                                .frame(height: 6)
-
-                            Capsule(style: .continuous)
-                                .fill(AppTheme.accent)
-                                .frame(width: max(0, proxy.size.width * progress), height: 6)
-                        }
-                    }
-                    .frame(height: 6)
+                    ProgressView(value: min(1.0, max(0.0, progress)), total: 1.0)
+                        .tint(AppTheme.accent)
 
                     Text(L10n.seasonsCompleted(completedCount, of: seasonsList.count))
                         .font(.caption2.weight(.medium))
@@ -905,6 +920,9 @@ struct MediaDetailView: View {
             if !regularNumbers.isEmpty && regularNumbers.isSubset(of: watched) {
                 movie.isWatched = true
                 movie.isWatchlist = false
+                if movie.watchedDate == nil {
+                    movie.watchedDate = .now
+                }
             }
             try? modelContext.save()
         }
@@ -922,6 +940,9 @@ struct MediaDetailView: View {
                 movie.watchedSeasons = regularNumbers
                 movie.isWatched = true
                 movie.isWatchlist = false
+                if movie.watchedDate == nil {
+                    movie.watchedDate = .now
+                }
             }
             try? modelContext.save()
         }
@@ -1009,7 +1030,7 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - 10-Star Rating & Short Multi-Line Personal Note
+    // MARK: - 10-Star Rating & Debounced Multi-Line Personal Note
     private func personalReviewSection(movie: Movie) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             StarRatingView(committedRating: movie.userRating) { newVal in
@@ -1025,15 +1046,10 @@ struct MediaDetailView: View {
 
                 TextField(
                     L10n.notePlaceholder,
-                    text: Binding(
-                        get: { movie.userComment },
-                        set: { newComment in
-                            movie.userComment = newComment
-                            try? modelContext.save()
-                        }
-                    ),
+                    text: $noteDraft,
                     axis: .vertical
                 )
+                .focused($isNoteFocused)
                 .lineLimit(1...4)
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.textPrimary)
@@ -1042,6 +1058,9 @@ struct MediaDetailView: View {
                     AppTheme.surfaceElevated,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
+                .onChange(of: noteDraft) { _, _ in
+                    scheduleDebouncedNoteSave()
+                }
             }
             .padding(16)
             .background(
@@ -1049,6 +1068,36 @@ struct MediaDetailView: View {
                 in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
             )
         }
+    }
+
+    private func syncNoteDraftFromMovieIfNeeded() {
+        guard let movie = resolvedMovie else { return }
+        if loadedNoteMovieID != movie.id {
+            loadedNoteMovieID = movie.id
+            noteDraft = movie.userComment
+        } else if !isNoteFocused && noteDraft != movie.userComment {
+            noteDraft = movie.userComment
+        }
+    }
+
+    private func scheduleDebouncedNoteSave() {
+        noteSaveTask?.cancel()
+        noteSaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            commitNoteIfNeeded()
+        }
+    }
+
+    private func commitNoteIfNeeded() {
+        guard let movie = resolvedMovie,
+              movie.modelContext != nil,
+              !movie.isDeleted,
+              movie.userComment != noteDraft else {
+            return
+        }
+        movie.userComment = noteDraft
+        try? modelContext.save()
     }
 
     // MARK: - Streaming Section (Inner Horizontal Margins Fix Clipping!)
@@ -1194,6 +1243,7 @@ struct MediaDetailView: View {
                     )
                 },
                 onSelectEpisode: { seasonNum, epNum in
+                    userDidChangeEpisode = true
                     await reloadMagnetsForSavedMovie(
                         movie,
                         seasonNumber: seasonNum,
@@ -1238,6 +1288,7 @@ struct MediaDetailView: View {
                     )
                 },
                 onSelectEpisode: { seasonNum, epNum in
+                    userDidChangeEpisode = true
                     await reloadMagnetsForDraft(
                         seasonNumber: seasonNum,
                         episodeNumber: epNum,
@@ -1249,17 +1300,53 @@ struct MediaDetailView: View {
     }
 
     // MARK: - Actions & Background Fetching
-    private func initializeSeriesSelectionIfNeeded() {
-        guard !didInitSeriesSelection, isSeries else { return }
-        didInitSeriesSelection = true
-        if let movie = resolvedMovie {
-            selectedSeason = LibraryIndexer.shared.nextSeasonToWatch(for: movie)
-        } else if let firstSeason = seasonsList.first?.number {
-            selectedSeason = max(1, firstSeason)
-        } else {
-            selectedSeason = 1
+    private func lookupSavedMovieForDraftIfNeeded() {
+        guard explicitMovie == nil,
+              let draft = draftState ?? initialDraft,
+              draft.id > 0 else {
+            return
         }
-        selectedEpisode = 1
+        if let current = matchedSavedMovie,
+           current.modelContext != nil,
+           !current.isDeleted,
+           current.tmdbID == draft.id,
+           current.mediaType == draft.mediaType {
+            return
+        }
+
+        let targetID: Int? = draft.id
+        let targetTypeRaw = draft.mediaType.rawValue
+        var descriptor = FetchDescriptor<Movie>(
+            predicate: #Predicate<Movie> { item in
+                item.tmdbID == targetID && item.mediaTypeRaw == targetTypeRaw
+            }
+        )
+        descriptor.fetchLimit = 1
+        matchedSavedMovie = (try? modelContext.fetch(descriptor))?.first
+    }
+
+    private func initializeSeriesSelection(allowHydrationUpdate: Bool) {
+        guard isSeries else { return }
+        if didInitSeriesSelection && (!allowHydrationUpdate || userDidChangeEpisode) {
+            return
+        }
+        didInitSeriesSelection = true
+
+        let resolvedSeason: Int
+        if let movie = resolvedMovie {
+            resolvedSeason = LibraryIndexer.shared.nextSeasonToWatch(for: movie)
+        } else if let firstSeason = seasonsList.first?.number {
+            resolvedSeason = max(1, firstSeason)
+        } else {
+            resolvedSeason = 1
+        }
+
+        if selectedSeason != resolvedSeason {
+            selectedSeason = resolvedSeason
+            selectedEpisode = 1
+        } else if !allowHydrationUpdate {
+            selectedEpisode = 1
+        }
     }
 
     private func autoLoadTorrentsIfNeeded() async {
@@ -1277,7 +1364,7 @@ struct MediaDetailView: View {
                 episode: targetEpisode
             )
 
-            // Skip auto-fetch if already cached in memory or saved in SwiftData for this movie/episode
+            // Skip auto-fetch if already cached in memory (including cached empty [] result) or saved in SwiftData
             if TorrentCacheService.shared.cachedItems(for: cacheKey, config: dualConfig) != nil {
                 return
             }
@@ -1299,6 +1386,17 @@ struct MediaDetailView: View {
         } else if let draft = activeDraft {
             let targetSeason: Int? = draft.mediaType == .tv ? max(1, selectedSeason) : nil
             let targetEpisode: Int? = draft.mediaType == .tv ? max(1, selectedEpisode) : nil
+            let cacheKey = TorrentCacheService.cacheKey(
+                mediaType: draft.mediaType,
+                imdbID: draft.imdbID,
+                tmdbID: draft.id,
+                season: targetSeason,
+                episode: targetEpisode
+            )
+            if TorrentCacheService.shared.cachedItems(for: cacheKey, config: dualConfig) != nil {
+                return
+            }
+
             let hasAny = draft.magnetLinks.contains { item in
                 if draft.mediaType == .tv, let s = targetSeason, let e = targetEpisode {
                     return item.episodeTag == String(format: "S%02dE%02d", s, e)
@@ -1316,6 +1414,22 @@ struct MediaDetailView: View {
     }
 
     private func saveDraftToLibrary(asWatched: Bool) {
+        lookupSavedMovieForDraftIfNeeded()
+        if let existing = resolvedMovie {
+            if asWatched {
+                existing.isWatched = true
+                existing.isWatchlist = false
+                if existing.watchedDate == nil {
+                    existing.watchedDate = .now
+                }
+            } else if !existing.isWatched {
+                existing.isWatchlist = true
+            }
+            try? modelContext.save()
+            syncNoteDraftFromMovieIfNeeded()
+            return
+        }
+
         guard let draft = activeDraft else { return }
         Haptics.success()
 
@@ -1332,6 +1446,9 @@ struct MediaDetailView: View {
         }
         modelContext.insert(movie)
         try? modelContext.save()
+        matchedSavedMovie = movie
+        loadedNoteMovieID = movie.id
+        noteDraft = movie.userComment
 
         Task {
             await LibraryIndexer.shared.refreshMetadata(for: movie, includeMagnets: true, in: modelContext)
@@ -1420,9 +1537,20 @@ struct MediaDetailView: View {
 
         if let fetched = try? await ConfigurableMagnetService().searchDualSources(for: query, config: dualConfig) {
             TorrentCacheService.shared.store(fetched, for: cacheKey, config: dualConfig)
-            if !fetched.isEmpty {
+            if !fetched.isEmpty || forceRefresh {
                 var updated = draft
-                updated.magnetLinks = ConfigurableMagnetService.mergeAndDeduplicate(fetched + updated.magnetLinks)
+                let base: [MagnetLinkItem]
+                if forceRefresh {
+                    let epTag = (draft.mediaType == .tv && targetSeason != nil && targetEpisode != nil)
+                        ? String(format: "S%02dE%02d", targetSeason!, targetEpisode!)
+                        : nil
+                    base = updated.magnetLinks.filter { item in
+                        item.addedManually == true || (epTag != nil && item.episodeTag != epTag)
+                    }
+                } else {
+                    base = updated.magnetLinks
+                }
+                updated.magnetLinks = ConfigurableMagnetService.mergeAndDeduplicate(fetched + base)
                 draftState = updated
             }
         }
@@ -1459,7 +1587,9 @@ struct MediaDetailView: View {
 
             if !Task.isCancelled {
                 draftState = fullDraft
-                initializeSeriesSelectionIfNeeded()
+                if !userDidChangeEpisode {
+                    initializeSeriesSelection(allowHydrationUpdate: true)
+                }
             }
         } catch {
             // Keep initial draft preview gracefully if offline or no TMDB key

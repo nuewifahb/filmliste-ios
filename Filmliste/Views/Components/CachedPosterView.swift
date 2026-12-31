@@ -7,6 +7,7 @@ struct CachedPosterView: View {
     var cornerRadius: CGFloat = AppTheme.posterRadius
     var mediaType: MediaType = .movie
     var showFallbackTitle: Bool = true
+    var isCompact: Bool = false
 
     @State private var loadedImage: UIImage?
     @State private var loadedURL: String = ""
@@ -16,49 +17,45 @@ struct CachedPosterView: View {
     }
 
     private var resolvedImage: UIImage? {
+        guard !cleanURL.isEmpty else { return nil }
         if let loadedImage, loadedURL == cleanURL {
             return loadedImage
         }
-        guard !cleanURL.isEmpty else { return nil }
         return ImageCacheService.shared.cachedMemoryImage(for: cleanURL)
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
+        Color.clear
+            .overlay {
                 LinearGradient(
                     colors: [AppTheme.surfaceElevated, AppTheme.surface],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-
+            }
+            .overlay {
                 if let uiImage = resolvedImage {
                     Image(uiImage: uiImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
                 } else {
-                    placeholderContent(size: proxy.size)
+                    placeholderContent
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: cleanURL) {
-            await loadIfNeeded()
-        }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: cleanURL) {
+                await loadIfNeeded()
+            }
     }
 
-    @ViewBuilder
-    private func placeholderContent(size: CGSize) -> some View {
-        let isTiny = min(size.width, size.height) < 52
-        VStack(spacing: isTiny ? 0 : 8) {
+    private var placeholderContent: some View {
+        VStack(spacing: isCompact ? 0 : 8) {
             Image(systemName: mediaType.symbol)
-                .font(.system(size: isTiny ? max(11, min(size.width, size.height) * 0.42) : 22, weight: .medium))
+                .font(.system(size: isCompact ? 16 : 22, weight: .medium))
                 .foregroundStyle(AppTheme.textTertiary)
 
-            if showFallbackTitle && !isTiny && !fallbackTitle.isEmpty {
+            if showFallbackTitle && !isCompact && !fallbackTitle.isEmpty {
                 Text(fallbackTitle)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(AppTheme.textSecondary)
@@ -80,6 +77,10 @@ struct CachedPosterView: View {
             loadedImage = cached
             loadedURL = target
             return
+        }
+        if loadedURL != target {
+            loadedImage = nil
+            loadedURL = ""
         }
         if let fetched = await ImageCacheService.shared.image(for: target), !Task.isCancelled {
             loadedImage = fetched

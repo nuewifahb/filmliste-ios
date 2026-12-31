@@ -99,7 +99,16 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
     }
 
     var isValidMagnet: Bool {
-        magnetURI.lowercased().hasPrefix("magnet:?")
+        let lower = magnetURI.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasPrefix("magnet:?"),
+              lower.contains("urn:btih:") || lower.contains("urn:btmh:") else {
+            return false
+        }
+        if lower.contains("urn:btih:") {
+            guard let hash = infoHash else { return false }
+            return MagnetURIBuilder.isValidInfoHash(hash)
+        }
+        return true
     }
 
     var infoHash: String? {
@@ -124,7 +133,7 @@ struct MagnetLinkItem: Codable, Hashable, Sendable, Identifiable {
 
     var metadataParseInput: String {
         if let raw = rawMetadataText, !raw.isEmpty {
-            return "\(raw) \(title)"
+            return "\(raw)\n\(title)"
         }
         return title
     }
@@ -179,6 +188,14 @@ struct SeasonInfo: Codable, Hashable, Sendable, Identifiable {
 /// Keeps original class name `Movie` for automatic lightweight migration across app updates.
 @Model
 final class Movie {
+    private static let sharedEncoder = JSONEncoder()
+    private static let sharedDecoder = JSONDecoder()
+    private static let emptyJSONArrayData = Data([0x5B, 0x5D]) // "[]"
+
+    private static func isEffectivelyEmptyJSON(_ data: Data) -> Bool {
+        data.isEmpty || data == emptyJSONArrayData
+    }
+
     @Attribute(.unique) var id: UUID
     var tmdbID: Int?
     var imdbID: String?
@@ -242,6 +259,15 @@ final class Movie {
     var trailerKey: String? = nil
     var isIndexing: Bool = false
     var lastIndexedAt: Date? = nil
+
+    // MARK: Transient Decoded Caches (O(1) scrolling reads without main-thread JSONDecoder churn)
+    @Transient private var _cachedGenres: [String]? = nil
+    @Transient private var _cachedCast: [String]? = nil
+    @Transient private var _cachedCreators: [String]? = nil
+    @Transient private var _cachedSeasons: [SeasonInfo]? = nil
+    @Transient private var _cachedWatchedSeasons: Set<Int>? = nil
+    @Transient private var _cachedStreamingProviders: [StreamingProvider]? = nil
+    @Transient private var _cachedMagnetLinks: [MagnetLinkItem]? = nil
 
     init(
         id: UUID = UUID(),
@@ -308,17 +334,21 @@ final class Movie {
         self.hasStreaming = !streamingNames.isEmpty
         self.hasMagnetLinks = !validMagnets.isEmpty
 
-        let encoder = JSONEncoder()
-        self.genresData = (try? encoder.encode(normalizedGenres)) ?? Data()
-        self.castData = (try? encoder.encode(cast)) ?? Data()
-        self.streamingProvidersData = (try? encoder.encode(streamingProviders)) ?? Data()
-        self.magnetLinksData = (try? encoder.encode(validMagnets)) ?? Data()
+        self.genresData = normalizedGenres.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(normalizedGenres)) ?? Data())
+        self.castData = cast.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(cast)) ?? Data())
+        self.streamingProvidersData = streamingProviders.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(streamingProviders)) ?? Data())
+        self.magnetLinksData = validMagnets.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(validMagnets)) ?? Data())
 
         self.mediaTypeRaw = mediaType.rawValue
         self.ratingScaleVersion = 2
         self.imdbIsEstimated = imdbIsEstimated
         self.genreKey = Movie.makeKey(normalizedGenres)
         self.providerKey = Movie.makeKey(streamingNames)
+
+        self._cachedGenres = normalizedGenres
+        self._cachedCast = cast
+        self._cachedStreamingProviders = streamingProviders
+        self._cachedMagnetLinks = validMagnets
     }
 }
 
@@ -386,8 +416,17 @@ extension Movie {
 
     var genres: [String] {
         get {
-            if !genreKey.isEmpty { return Movie.splitKey(genreKey) }
-            return (try? JSONDecoder().decode([String].self, from: genresData)) ?? []
+            if let cached = _cachedGenres { return cached }
+            let resolved: [String]
+            if !genreKey.isEmpty {
+                resolved = Movie.splitKey(genreKey)
+            } else if Movie.isEffectivelyEmptyJSON(genresData) {
+                resolved = []
+            } else {
+                resolved = (try? Movie.sharedDecoder.decode([String].self, from: genresData)) ?? []
+            }
+            _cachedGenres = resolved
+            return resolved
         }
         set {
             let normalized = GenreCatalog.disambiguateCompositeGenres(
@@ -396,47 +435,105 @@ extension Movie {
                 originalTitle: originalTitle,
                 overview: overview
             )
-            genresData = (try? JSONEncoder().encode(normalized)) ?? Data()
+            _cachedGenres = normalized
+            genresData = normalized.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(normalized)) ?? Data())
             genreKey = Movie.makeKey(normalized)
         }
     }
 
     var cast: [String] {
-        get { (try? JSONDecoder().decode([String].self, from: castData)) ?? [] }
-        set { castData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+        get {
+            if let cached = _cachedCast { return cached }
+            let resolved: [String] = Movie.isEffectivelyEmptyJSON(castData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([String].self, from: castData)) ?? [])
+            _cachedCast = resolved
+            return resolved
+        }
+        set {
+            _cachedCast = newValue
+            castData = newValue.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(newValue)) ?? Data())
+        }
     }
 
     var creators: [String] {
-        get { (try? JSONDecoder().decode([String].self, from: creatorsData)) ?? [] }
-        set { creatorsData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+        get {
+            if let cached = _cachedCreators { return cached }
+            let resolved: [String] = Movie.isEffectivelyEmptyJSON(creatorsData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([String].self, from: creatorsData)) ?? [])
+            _cachedCreators = resolved
+            return resolved
+        }
+        set {
+            _cachedCreators = newValue
+            creatorsData = newValue.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(newValue)) ?? Data())
+        }
     }
 
     var seasons: [SeasonInfo] {
-        get { (try? JSONDecoder().decode([SeasonInfo].self, from: seasonsData)) ?? [] }
-        set { seasonsData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+        get {
+            if let cached = _cachedSeasons { return cached }
+            let resolved: [SeasonInfo] = Movie.isEffectivelyEmptyJSON(seasonsData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([SeasonInfo].self, from: seasonsData)) ?? [])
+            _cachedSeasons = resolved
+            return resolved
+        }
+        set {
+            _cachedSeasons = newValue
+            seasonsData = newValue.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(newValue)) ?? Data())
+        }
     }
 
     var watchedSeasons: Set<Int> {
-        get { Set((try? JSONDecoder().decode([Int].self, from: watchedSeasonsData)) ?? []) }
-        set { watchedSeasonsData = (try? JSONEncoder().encode(newValue.sorted())) ?? Data() }
+        get {
+            if let cached = _cachedWatchedSeasons { return cached }
+            let list: [Int] = Movie.isEffectivelyEmptyJSON(watchedSeasonsData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([Int].self, from: watchedSeasonsData)) ?? [])
+            let resolved = Set(list)
+            _cachedWatchedSeasons = resolved
+            return resolved
+        }
+        set {
+            _cachedWatchedSeasons = newValue
+            watchedSeasonsData = newValue.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(newValue.sorted())) ?? Data())
+        }
     }
 
     var streamingProviders: [StreamingProvider] {
-        get { (try? JSONDecoder().decode([StreamingProvider].self, from: streamingProvidersData)) ?? [] }
+        get {
+            if let cached = _cachedStreamingProviders { return cached }
+            let resolved: [StreamingProvider] = Movie.isEffectivelyEmptyJSON(streamingProvidersData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([StreamingProvider].self, from: streamingProvidersData)) ?? [])
+            _cachedStreamingProviders = resolved
+            return resolved
+        }
         set {
+            _cachedStreamingProviders = newValue
             let names = Movie.uniqueStreamingNames(newValue)
             hasStreaming = !names.isEmpty
             providerKey = Movie.makeKey(names)
-            streamingProvidersData = (try? JSONEncoder().encode(newValue)) ?? Data()
+            streamingProvidersData = newValue.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(newValue)) ?? Data())
         }
     }
 
     var magnetLinks: [MagnetLinkItem] {
-        get { (try? JSONDecoder().decode([MagnetLinkItem].self, from: magnetLinksData)) ?? [] }
+        get {
+            if let cached = _cachedMagnetLinks { return cached }
+            let resolved: [MagnetLinkItem] = Movie.isEffectivelyEmptyJSON(magnetLinksData)
+                ? []
+                : ((try? Movie.sharedDecoder.decode([MagnetLinkItem].self, from: magnetLinksData)) ?? [])
+            _cachedMagnetLinks = resolved
+            return resolved
+        }
         set {
             let valid = newValue.filter { $0.isValidMagnet }
+            _cachedMagnetLinks = valid
             hasMagnetLinks = !valid.isEmpty
-            magnetLinksData = (try? JSONEncoder().encode(valid)) ?? Data()
+            magnetLinksData = valid.isEmpty ? Data() : ((try? Movie.sharedEncoder.encode(valid)) ?? Data())
         }
     }
 
@@ -473,8 +570,10 @@ extension Movie {
     }
 
     var totalRuntimeMinutes: Int {
-        guard isSeries else { return runtimeMinutes }
-        let regularEpisodes = max(numberOfEpisodes, seasons.filter { $0.number > 0 }.reduce(0) { $0 + $1.episodeCount }, 1)
+        guard isSeries else { return max(0, runtimeMinutes) }
+        let seasonEpisodeSum = seasons.filter { $0.number > 0 }.reduce(0) { $0 + max(0, $1.episodeCount) }
+        let regularEpisodes = max(numberOfEpisodes, seasonEpisodeSum)
+        guard regularEpisodes > 0 else { return 0 }
         let perEpisode = runtimeMinutes > 0 ? runtimeMinutes : 45
         return perEpisode * regularEpisodes
     }

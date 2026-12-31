@@ -32,7 +32,8 @@ struct LibraryListRowView: View {
                     fallbackTitle: item.title,
                     cornerRadius: 8,
                     mediaType: item.mediaType,
-                    showFallbackTitle: false
+                    showFallbackTitle: false,
+                    isCompact: true
                 )
                 .frame(width: 56, height: 84)
 
@@ -95,19 +96,13 @@ struct LibraryListRowView: View {
 
             Spacer(minLength: 8)
 
-            // Trailing Streaming Providers & Chevron
-            VStack(alignment: .trailing, spacing: 8) {
-                ProviderIconsRow(
-                    providers: item.streamingProviders,
-                    maxVisible: 3,
-                    iconSize: 18,
-                    cornerRadius: 4.5
-                )
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(AppTheme.textTertiary)
-            }
+            // Trailing Streaming Providers (native NavigationLink supplies disclosure chevron)
+            ProviderIconsRow(
+                providers: item.streamingProviders,
+                maxVisible: 3,
+                iconSize: 18,
+                cornerRadius: 4.5
+            )
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

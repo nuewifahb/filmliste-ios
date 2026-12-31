@@ -20,18 +20,20 @@ struct MagnetLinkSectionView: View {
 
     @Environment(\.openURL) private var openURL
 
-    @State private var sortOption: MagnetSortOption = .bestQuality
+    @State private var sortOption: MagnetSortOption = .defaultOrder
     @State private var hideZeroSeeders: Bool = false
     @State private var packFilter: PackFilter = .all
     @State private var expandedLinkIDs: Set<String> = []
     @State private var copiedLinkID: String?
     @State private var copyFeedbackTick: Int = 0
     @State private var isShowingManualSheet = false
+    @State private var episodeFetchTask: Task<Void, Never>?
 
-    // .torrent download & share sheet state
+    // .torrent download, share sheet & iTorrent feedback state
     @State private var downloadingTorrentID: String?
     @State private var sharedTorrentFile: ShareableTorrentFile?
     @State private var unavailableTorrentLink: MagnetLinkItem?
+    @State private var isShowingITorrentMissingAlert = false
 
     enum PackFilter: Hashable, Identifiable {
         case all
@@ -75,58 +77,110 @@ struct MagnetLinkSectionView: View {
         String(format: "S%02dE%02d", max(1, selectedSeason), max(1, selectedEpisode))
     }
 
-    private var selectedSeasonTag: String {
-        String(format: "S%02d", max(1, selectedSeason))
-    }
-
-    private var displayedLinks: [MagnetLinkItem] {
-        let filtered = magnetLinks.filter { item in
-            if hideZeroSeeders, let seeders = item.seeders, seeders == 0, item.addedManually != true {
-                return false
-            }
-
-            guard mediaType == .tv else { return true }
-            if item.addedManually == true { return true }
-
-            let specs = ReleaseNameParser.parse(item.metadataParseInput)
-            let upperTitle = item.title.uppercased()
-            let lowerTitle = item.title.lowercased()
-            let isCompletePack: Bool = {
-                if let pack = specs.seasonPackLabel {
-                    return pack == "Komplett" || pack.contains("–") || pack.contains("-")
-                }
-                return lowerTitle.contains("complete") || lowerTitle.contains("komplett")
-            }()
-            let matchesSelectedSeasonPack: Bool = {
-                if let pack = specs.seasonPackLabel, pack.uppercased().contains(selectedSeasonTag) {
-                    return true
-                }
-                return (upperTitle.contains(selectedSeasonTag) && !upperTitle.contains("E"))
-                    || upperTitle.contains("SEASON \(selectedSeason)")
-                    || upperTitle.contains("STAFFEL \(selectedSeason)")
-            }()
-            let matchesSelectedEpisode: Bool = {
-                if item.episodeTag == selectedEpisodeTag { return true }
-                return upperTitle.contains(selectedEpisodeTag)
-            }()
-
-            switch packFilter {
-            case .all:
-                return matchesSelectedEpisode || matchesSelectedSeasonPack || isCompletePack || item.episodeTag == nil
-            case .episode:
-                return matchesSelectedEpisode
-            case .complete:
-                return isCompletePack || matchesSelectedSeasonPack
-            }
-        }
-        return sortOption.sort(filtered)
-    }
-
     private var hasZeroSeederLinks: Bool {
         magnetLinks.contains { $0.seeders == 0 && $0.addedManually != true }
     }
 
+    /// Evaluates filtering, deduplication, and sorting ONCE per render, pairing each item with its memoized `ReleaseSpecs`.
+    private func computeDisplayedRows() -> [ParsedMagnetRow] {
+        let targetSeason = max(1, selectedSeason)
+        let targetEpTag = selectedEpisodeTag
+
+        var matchedRows: [ParsedMagnetRow] = []
+        matchedRows.reserveCapacity(magnetLinks.count)
+
+        for item in magnetLinks {
+            if hideZeroSeeders, let seeders = item.seeders, seeders == 0, item.addedManually != true {
+                continue
+            }
+
+            let specs = ReleaseNameParser.parse(item.metadataParseInput)
+
+            if mediaType == .tv && item.addedManually != true {
+                let title = item.title
+                let upperTitle = title.uppercased()
+                let lowerTitle = title.lowercased()
+                let hasEpisodeMarker = ReleaseNameParser.containsEpisodeToken(in: title)
+
+                let isCompleteSeriesPack: Bool = {
+                    if let pack = specs.seasonPackLabel {
+                        if pack == "Komplett" { return true }
+                        if ReleaseNameParser.matchesTargetSeason(targetSeason, in: pack) {
+                            return true
+                        }
+                        if pack.contains("–") || pack.contains("-") {
+                            return ReleaseNameParser.matchesTargetSeason(targetSeason, in: pack)
+                        }
+                    }
+                    return !hasEpisodeMarker && (lowerTitle.contains("complete") || lowerTitle.contains("komplett"))
+                }()
+
+                let matchesSelectedSeasonPack: Bool = {
+                    if let pack = specs.seasonPackLabel,
+                       ReleaseNameParser.matchesTargetSeason(targetSeason, in: pack) {
+                        return true
+                    }
+                    guard !hasEpisodeMarker else { return false }
+                    return ReleaseNameParser.matchesTargetSeason(targetSeason, in: title)
+                }()
+
+                let matchesSelectedEpisode: Bool = {
+                    if upperTitle.contains(targetEpTag) {
+                        return true
+                    }
+                    // Stremio season-pack streams fetched specifically for SxxExx carry episodeTag + fileIdx without SxxExx in pack title
+                    if item.episodeTag == targetEpTag && !hasEpisodeMarker {
+                        return true
+                    }
+                    if item.episodeTag == targetEpTag && upperTitle.contains(targetEpTag) {
+                        return true
+                    }
+                    return false
+                }()
+
+                let keep: Bool
+                switch packFilter {
+                case .all:
+                    if let itemEp = item.episodeTag, itemEp != targetEpTag {
+                        // Only carry over cross-episode items if they are genuine season/complete packs without a mismatched episode token
+                        keep = !hasEpisodeMarker && (matchesSelectedSeasonPack || isCompleteSeriesPack)
+                    } else {
+                        keep = matchesSelectedEpisode || matchesSelectedSeasonPack || isCompleteSeriesPack || item.episodeTag == nil
+                    }
+                case .episode:
+                    keep = matchesSelectedEpisode
+                case .complete:
+                    keep = !hasEpisodeMarker && (isCompleteSeriesPack || matchesSelectedSeasonPack)
+                }
+
+                guard keep else { continue }
+            }
+
+            matchedRows.append(ParsedMagnetRow(item: item, specs: specs))
+        }
+
+        // Deduplicate same infoHash across cached TV episodes in the current view (preferring exact selectedEpisodeTag match)
+        var dedupedOrder: [String] = []
+        var dedupedMap: [String: ParsedMagnetRow] = [:]
+        for row in matchedRows {
+            let hashKey = (row.item.infoHash ?? row.item.id).lowercased()
+            if let existing = dedupedMap[hashKey] {
+                if existing.item.episodeTag != targetEpTag && row.item.episodeTag == targetEpTag {
+                    dedupedMap[hashKey] = row
+                }
+            } else {
+                dedupedOrder.append(hashKey)
+                dedupedMap[hashKey] = row
+            }
+        }
+
+        let uniqueRows = dedupedOrder.compactMap { dedupedMap[$0] }
+        return sortOption.sortParsed(uniqueRows)
+    }
+
     var body: some View {
+        let rows = computeDisplayedRows()
+
         VStack(alignment: .leading, spacing: 12) {
             // Row 1: Clean Title + Count + Refresh & + Manual
             HStack(spacing: 10) {
@@ -137,7 +191,7 @@ struct MagnetLinkSectionView: View {
                     .fixedSize(horizontal: true, vertical: false)
 
                 if !magnetLinks.isEmpty {
-                    Text("\(displayedLinks.count)")
+                    Text("\(rows.count)")
                         .font(.caption.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textSecondary)
@@ -153,7 +207,8 @@ struct MagnetLinkSectionView: View {
                 if let onReload {
                     Button {
                         Haptics.light()
-                        Task {
+                        episodeFetchTask?.cancel()
+                        episodeFetchTask = Task { @MainActor in
                             if mediaType == .tv {
                                 await onReload(selectedSeason, selectedEpisode)
                             } else {
@@ -288,17 +343,29 @@ struct MagnetLinkSectionView: View {
             }
 
             // Torrent Result Cards or Empty State
-            if displayedLinks.isEmpty {
+            if rows.isEmpty {
                 emptyMagnetsCard
             } else {
                 VStack(spacing: 10) {
-                    ForEach(displayedLinks) { link in
-                        torrentRow(link)
+                    ForEach(rows) { row in
+                        torrentRow(row.item, specs: row.specs)
                     }
                 }
             }
         }
         .sensoryFeedback(.success, trigger: copyFeedbackTick)
+        .onAppear {
+            clampSelectedEpisodeIfNeeded()
+        }
+        .onChange(of: seasons) { _, _ in
+            clampSelectedEpisodeIfNeeded()
+        }
+        .onChange(of: selectedSeason) { _, _ in
+            clampSelectedEpisodeIfNeeded()
+        }
+        .onDisappear {
+            episodeFetchTask?.cancel()
+        }
         .sheet(isPresented: $isShowingManualSheet) {
             ManualMagnetSheet { newLink in
                 if let onAddManual {
@@ -331,13 +398,19 @@ struct MagnetLinkSectionView: View {
         } message: {
             Text(L10n.torrentUnavailableMessage)
         }
+        .alert(L10n.iTorrentNotInstalledTitle, isPresented: $isShowingITorrentMissingAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(L10n.iTorrentNotInstalledMessage)
+        }
     }
 
     // MARK: - Series Compact Season & Episode Picker (S01 • E01)
     private var seriesEpisodePickerBar: some View {
-        let maxEp = maxEpisodesForSelectedSeason
-        let canGoPrev = selectedEpisode > 1
-        let canGoNext = selectedEpisode < maxEp
+        let maxEp = max(1, maxEpisodesForSelectedSeason)
+        let clampedEp = min(max(1, selectedEpisode), maxEp)
+        let canGoPrev = clampedEp > 1
+        let canGoNext = clampedEp < maxEp
 
         return HStack(spacing: 8) {
             Menu {
@@ -391,7 +464,7 @@ struct MagnetLinkSectionView: View {
                     } label: {
                         HStack {
                             Text("\(L10n.episodePickerLabel) \(ep)")
-                            if ep == selectedEpisode {
+                            if ep == clampedEp {
                                 Image(systemName: "checkmark")
                             }
                         }
@@ -399,7 +472,7 @@ struct MagnetLinkSectionView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(String(format: "E%02d", max(1, selectedEpisode)))
+                    Text(String(format: "E%02d", clampedEp))
                         .font(.subheadline.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textPrimary)
@@ -420,7 +493,7 @@ struct MagnetLinkSectionView: View {
                 Button {
                     guard canGoPrev else { return }
                     Haptics.selection()
-                    let next = selectedEpisode - 1
+                    let next = max(1, clampedEp - 1)
                     selectedEpisode = next
                     triggerEpisodeSelect(season: selectedSeason, episode: next)
                 } label: {
@@ -437,7 +510,7 @@ struct MagnetLinkSectionView: View {
                 Button {
                     guard canGoNext else { return }
                     Haptics.selection()
-                    let next = selectedEpisode + 1
+                    let next = min(maxEp, clampedEp + 1)
                     selectedEpisode = next
                     triggerEpisodeSelect(season: selectedSeason, episode: next)
                 } label: {
@@ -460,21 +533,33 @@ struct MagnetLinkSectionView: View {
         )
     }
 
+    private func clampSelectedEpisodeIfNeeded() {
+        guard mediaType == .tv else { return }
+        if !regularSeasons.contains(where: { $0.number == selectedSeason }),
+           let firstSeason = regularSeasons.first?.number {
+            selectedSeason = firstSeason
+        }
+        let maxEp = max(1, maxEpisodesForSelectedSeason)
+        let clamped = min(max(1, selectedEpisode), maxEp)
+        if selectedEpisode != clamped {
+            selectedEpisode = clamped
+        }
+    }
+
     private func triggerEpisodeSelect(season: Int, episode: Int) {
-        if let onSelectEpisode {
-            Task {
+        episodeFetchTask?.cancel()
+        episodeFetchTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            if let onSelectEpisode {
                 await onSelectEpisode(season, episode)
-            }
-        } else if let onReload {
-            Task {
+            } else if let onReload {
                 await onReload(season, episode)
             }
         }
     }
 
-    // MARK: - Single Torrent Result Row (3 Action Buttons)
-    private func torrentRow(_ link: MagnetLinkItem) -> some View {
-        let specs = ReleaseNameParser.parse(link.metadataParseInput)
+    // MARK: - Single Torrent Result Row (3 Action Buttons, Pre-Parsed Specs)
+    private func torrentRow(_ link: MagnetLinkItem, specs: ReleaseSpecs) -> some View {
         let isExpanded = expandedLinkIDs.contains(link.id)
         let isCopied = copiedLinkID == link.id
         let isDownloadingTorrent = downloadingTorrentID == link.id
@@ -617,11 +702,10 @@ struct MagnetLinkSectionView: View {
                 .buttonStyle(.plain)
                 .disabled(downloadingTorrentID != nil)
 
-                // 3. Open in iTorrent
-                if let url = URL(string: link.magnetURI) {
+                // 3. Open in iTorrent (falls back to clipboard copy + localized notice if iTorrent is not installed)
+                if URL(string: link.magnetURI) != nil {
                     Button {
-                        Haptics.light()
-                        openURL(url)
+                        openInITorrent(link)
                     } label: {
                         HStack(spacing: 4.5) {
                             Image(systemName: "arrow.up.right.square")
@@ -662,10 +746,11 @@ struct MagnetLinkSectionView: View {
             } label: {
                 Label(L10n.downloadTorrentFile, systemImage: "arrow.down.doc")
             }
+            .disabled(downloadingTorrentID != nil)
 
-            if let url = URL(string: link.magnetURI) {
+            if URL(string: link.magnetURI) != nil {
                 Button {
-                    openURL(url)
+                    openInITorrent(link)
                 } label: {
                     Label(L10n.openInITorrentMenu, systemImage: "arrow.up.right.square")
                 }
@@ -721,6 +806,17 @@ struct MagnetLinkSectionView: View {
         return AppTheme.red
     }
 
+    private func openInITorrent(_ link: MagnetLinkItem) {
+        guard let url = URL(string: link.magnetURI) else { return }
+        Haptics.light()
+        openURL(url) { accepted in
+            if !accepted {
+                copyMagnet(link)
+                isShowingITorrentMissingAlert = true
+            }
+        }
+    }
+
     private func copyMagnet(_ link: MagnetLinkItem) {
         UIPasteboard.general.string = link.magnetURI
         copyFeedbackTick += 1
@@ -742,6 +838,7 @@ struct MagnetLinkSectionView: View {
         guard downloadingTorrentID == nil else { return }
         Haptics.light()
         downloadingTorrentID = link.id
+        let endpointURL = AppSettings.shared.torznabEndpointURL
         let apiKey = AppSettings.shared.torznabAPIKey
 
         Task { @MainActor in
@@ -749,6 +846,7 @@ struct MagnetLinkSectionView: View {
             do {
                 let fileURL = try await TorrentFileDownloader().downloadTorrentFile(
                     for: link,
+                    torznabEndpointURL: endpointURL,
                     torznabAPIKey: apiKey
                 )
                 Haptics.success()
@@ -963,7 +1061,7 @@ private struct ManualMagnetSheet: View {
             quality: MagnetURIBuilder.detectQuality(in: resolvedTitle),
             sizeFormatted: formattedSize,
             seeders: nil,
-            sourceName: "Manuell",
+            sourceName: L10n.manual,
             peers: nil,
             sizeBytes: parsedBytes > 0 ? parsedBytes : nil,
             addedManually: true,

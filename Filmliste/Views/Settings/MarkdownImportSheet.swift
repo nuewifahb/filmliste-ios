@@ -11,7 +11,7 @@ struct MarkdownImportSheet: View {
     let onCompleted: (MarkdownImportReport) -> Void
 
     @State private var markdownText: String = ""
-    @State private var typeOverrides: [String: PreferredImportMediaType] = [:]
+    @State private var entries: [ParsedMarkdownEntry] = []
     @State private var isImporting: Bool = false
     @State private var progressCurrent: Int = 0
     @State private var progressTotal: Int = 0
@@ -22,17 +22,6 @@ struct MarkdownImportSheet: View {
     - [x] Dune: Part Two 8.5/10 war gut
     - [x] Fight Club 8/10 könnte kürzer sein
     """
-
-    private var parsedEntries: [ParsedMarkdownEntry] {
-        let base = BackupAndMarkdownService.parseMarkdown(markdownText)
-        return base.map { entry in
-            var copy = entry
-            if let override = typeOverrides[entry.id] {
-                copy.preferredType = override
-            }
-            return copy
-        }
-    }
 
     var body: some View {
         NavigationStack {
@@ -80,6 +69,9 @@ struct MarkdownImportSheet: View {
                             AppTheme.surface,
                             in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
                         )
+                        .onChange(of: markdownText) { _, newValue in
+                            entries = BackupAndMarkdownService.parseMarkdown(newValue)
+                        }
                     }
 
                     // Live Parsed Preview with Auto / Film / Serie Toggle
@@ -89,12 +81,12 @@ struct MarkdownImportSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.textSecondary)
                             Spacer()
-                            Text("\(parsedEntries.count)")
+                            Text("\(entries.count)")
                                 .font(.subheadline.weight(.bold).monospacedDigit())
-                                .foregroundStyle(parsedEntries.isEmpty ? AppTheme.textTertiary : AppTheme.accent)
+                                .foregroundStyle(entries.isEmpty ? AppTheme.textTertiary : AppTheme.accent)
                         }
 
-                        if parsedEntries.isEmpty {
+                        if entries.isEmpty {
                             Text(L10n.markdownFooter)
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textSecondary)
@@ -110,7 +102,7 @@ struct MarkdownImportSheet: View {
                                     .font(.caption2)
                                     .foregroundStyle(AppTheme.textTertiary)
 
-                                ForEach(parsedEntries.prefix(20)) { entry in
+                                ForEach(entries.prefix(20)) { entry in
                                     HStack(spacing: 8) {
                                         Image(systemName: entry.isWatched ? "checkmark.circle.fill" : "circle")
                                             .font(.system(size: 13, weight: .semibold))
@@ -138,7 +130,9 @@ struct MarkdownImportSheet: View {
 
                                         Button {
                                             Haptics.selection()
-                                            typeOverrides[entry.id] = entry.preferredType.next
+                                            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                                                entries[idx].preferredType = entries[idx].preferredType.next
+                                            }
                                         } label: {
                                             Text(entry.preferredType.localizedShortLabel)
                                                 .font(.system(size: 10, weight: .bold))
@@ -156,8 +150,8 @@ struct MarkdownImportSheet: View {
                                     }
                                 }
 
-                                if parsedEntries.count > 20 {
-                                    Text("+\(parsedEntries.count - 20)")
+                                if entries.count > 20 {
+                                    Text("+\(entries.count - 20)")
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(AppTheme.textSecondary)
                                 }
@@ -223,7 +217,7 @@ struct MarkdownImportSheet: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .disabled(parsedEntries.isEmpty || isImporting)
+                    .disabled(entries.isEmpty || isImporting)
                 }
             }
         }
@@ -232,13 +226,13 @@ struct MarkdownImportSheet: View {
     }
 
     private func runImport() async {
-        let entries = parsedEntries
+        let itemsToImport = entries
         isImporting = true
         progressCurrent = 0
-        progressTotal = entries.count
+        progressTotal = itemsToImport.count
 
         let report = await BackupAndMarkdownService.importMarkdownEntries(
-            entries,
+            itemsToImport,
             into: modelContext,
             onProgress: { current, total in
                 Task { @MainActor in

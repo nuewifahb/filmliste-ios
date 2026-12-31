@@ -58,12 +58,15 @@ final class TorrentCacheService {
     }
 }
 
-// MARK: - .torrent File Downloader (Direct Torznab URL -> iTorrents -> Torcache)
+// MARK: - .torrent File Downloader (Host-Verified Torznab URL -> iTorrents -> BTCache)
 enum TorrentDownloadError: LocalizedError {
     case unavailableInCache
 
     var errorDescription: String? {
-        "No cached .torrent file was found for this release."
+        let isEN = UserDefaults.standard.string(forKey: "filmliste.appLanguage") == "en"
+        return isEN
+            ? "No cached .torrent file was found for this release."
+            : "Keine .torrent-Datei im Cache für diesen Release gefunden."
     }
 }
 
@@ -71,23 +74,28 @@ struct TorrentFileDownloader: Sendable {
     private static let browserUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
 
-    private var session: URLSession {
+    private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 15
         return URLSession(configuration: cfg)
-    }
+    }()
 
     func downloadTorrentFile(
         for item: MagnetLinkItem,
+        torznabEndpointURL: String = "",
         torznabAPIKey: String = ""
     ) async throws -> URL {
         var candidates: [URL] = []
 
-        // 1. Prefer direct .torrent download URL from Torznab when available
+        // 1. Prefer direct .torrent download URL from Torznab (appending apikey ONLY when host matches configured Torznab server)
         if let direct = item.torrentDownloadURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            !direct.isEmpty,
-           let directURL = Self.appendAPIKeyIfNeeded(rawURL: direct, apiKey: torznabAPIKey) {
+           let directURL = Self.appendAPIKeyIfSameHost(
+               rawURL: direct,
+               torznabEndpointURL: torznabEndpointURL,
+               apiKey: torznabAPIKey
+           ) {
             candidates.append(directURL)
         }
 
@@ -96,8 +104,8 @@ struct TorrentFileDownloader: Sendable {
             if let itorrents = URL(string: "https://itorrents.org/torrent/\(upperHash).torrent") {
                 candidates.append(itorrents)
             }
-            if let torcache = URL(string: "https://torcache.net/torrent/\(upperHash).torrent") {
-                candidates.append(torcache)
+            if let btcache = URL(string: "https://btcache.me/torrent/\(upperHash)") {
+                candidates.append(btcache)
             }
         }
 
@@ -105,14 +113,15 @@ struct TorrentFileDownloader: Sendable {
             throw TorrentDownloadError.unavailableInCache
         }
 
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FTWTorrents", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Self.pruneStaleTempFiles(in: dir, maxAge: 24 * 60 * 60)
+
         for url in candidates {
             if let data = await fetchValidTorrentData(from: url) {
-                let fallbackHash = item.infoHashHexUpper ?? UUID().uuidString
+                let fallbackHash = item.infoHashHexUpper ?? UUID().uuidString.replacingOccurrences(of: "-", with: "")
                 let filename = Self.sanitizeFilename(item.title, fallbackHash: fallbackHash)
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("FTWTorrents", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
                 let destURL = dir.appendingPathComponent("\(filename).torrent")
                 try data.write(to: destURL, options: .atomic)
                 return destURL
@@ -128,7 +137,7 @@ struct TorrentFileDownloader: Sendable {
         request.setValue("application/x-bittorrent, application/octet-stream;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await Self.session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 200,
                   Self.isValidBencodedTorrent(data) else {
@@ -140,20 +149,17 @@ struct TorrentFileDownloader: Sendable {
         }
     }
 
-    /// Rejects HTML error pages / JSON responses; accepts only genuine bencoded torrent dictionaries.
+    /// Rejects HTML error pages / JSON responses; requires a genuine bencoded dictionary containing the mandatory `4:info` key.
     static func isValidBencodedTorrent(_ data: Data) -> Bool {
-        guard data.count >= 32, data.first == UInt8(ascii: "d") else {
+        guard data.count >= 32,
+              data.first == UInt8(ascii: "d"),
+              data.range(of: Data("4:info".utf8)) != nil else {
             return false
         }
-        let markers = ["4:info", "6:pieces", "8:announce", "4:name"]
-        for marker in markers {
-            if data.range(of: Data(marker.utf8)) != nil {
-                return true
-            }
-        }
-        return false
+        return true
     }
 
+    /// Produces a clean, collision-free filename by appending an 8-character hash suffix.
     static func sanitizeFilename(_ rawTitle: String, fallbackHash: String) -> String {
         let disallowed = CharacterSet(charactersIn: "/\\:?%*|\"<>!\n\r\t")
         let replaced = rawTitle
@@ -162,17 +168,32 @@ struct TorrentFileDownloader: Sendable {
             .replacingOccurrences(of: #"\s+"#, with: ".", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
 
-        let truncated = String(replaced.prefix(96)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let shortHash = String(fallbackHash.prefix(8))
+        let truncated = String(replaced.prefix(86)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         if truncated.count >= 3 {
-            return truncated
+            return shortHash.isEmpty ? truncated : "\(truncated)-\(shortHash)"
         }
         return "FTW-\(fallbackHash.prefix(12))"
     }
 
-    private static func appendAPIKeyIfNeeded(rawURL: String, apiKey: String) -> URL? {
+    /// Appends `apikey` ONLY when `rawURL` shares the exact same host (and port, if configured) as the user's Torznab endpoint.
+    static func appendAPIKeyIfSameHost(
+        rawURL: String,
+        torznabEndpointURL: String,
+        apiKey: String
+    ) -> URL? {
         guard var components = URLComponents(string: rawURL) else { return nil }
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanKey.isEmpty {
+        let cleanEndpoint = torznabEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !cleanKey.isEmpty,
+           !cleanEndpoint.isEmpty,
+           let torznabComponents = URLComponents(string: cleanEndpoint),
+           let targetHost = components.host?.lowercased(),
+           let allowedHost = torznabComponents.host?.lowercased(),
+           !allowedHost.isEmpty,
+           targetHost == allowedHost,
+           (torznabComponents.port == nil || components.port == torznabComponents.port) {
             var items = components.queryItems ?? []
             if !items.contains(where: { $0.name.lowercased() == "apikey" }) {
                 items.append(URLQueryItem(name: "apikey", value: cleanKey))
@@ -180,5 +201,25 @@ struct TorrentFileDownloader: Sendable {
             }
         }
         return components.url
+    }
+
+    private static func pruneStaleTempFiles(in directory: URL, maxAge: TimeInterval) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        let cutoff = Date.now.addingTimeInterval(-maxAge)
+        for fileURL in urls {
+            if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
+               let timestamp = values.contentModificationDate ?? values.creationDate,
+               timestamp < cutoff {
+                try? fm.removeItem(at: fileURL)
+            }
+        }
     }
 }

@@ -17,8 +17,6 @@ struct LibraryView: View {
     @AppStorage(AppSettings.StorageKeys.libraryMediaTypeFilter)
     private var mediaTypeFilterRaw: String = MediaTypeFilter.all.rawValue
 
-    @Namespace private var zoomNamespace
-
     @State private var searchQuery: String = ""
     @State private var selectedProviders: Set<String> = []
     @State private var selectedGenres: Set<String> = []
@@ -248,23 +246,21 @@ struct LibraryView: View {
 
     // MARK: - 2-Column Grid Mode
     private var gridBody: some View {
-        ScrollView {
+        let items = filteredItems
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 statusPillsBar
 
-                if filteredItems.isEmpty {
+                if items.isEmpty {
                     emptyStateView
                         .padding(.top, 48)
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 20) {
-                        ForEach(filteredItems) { item in
-                            let transitionID = "lib-grid-\(item.id.uuidString)"
+                        ForEach(items) { item in
                             NavigationLink {
                                 MediaDetailView(movie: item)
-                                    .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
                             } label: {
                                 LibraryGridTileView(item: item)
-                                    .matchedTransitionSource(id: transitionID, in: zoomNamespace)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -281,7 +277,8 @@ struct LibraryView: View {
 
     // MARK: - Crisp List Mode
     private var listBody: some View {
-        List {
+        let items = filteredItems
+        return List {
             Section {
                 statusPillsBar
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
@@ -289,7 +286,7 @@ struct LibraryView: View {
                     .listRowSeparator(.hidden)
             }
 
-            if filteredItems.isEmpty {
+            if items.isEmpty {
                 Section {
                     emptyStateView
                         .frame(maxWidth: .infinity)
@@ -299,19 +296,11 @@ struct LibraryView: View {
                 }
             } else {
                 Section {
-                    ForEach(filteredItems) { item in
-                        let transitionID = "lib-list-\(item.id.uuidString)"
-                        ZStack {
-                            NavigationLink {
-                                MediaDetailView(movie: item)
-                                    .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
-                            } label: {
-                                EmptyView()
-                            }
-                            .opacity(0)
-
+                    ForEach(items) { item in
+                        NavigationLink {
+                            MediaDetailView(movie: item)
+                        } label: {
                             LibraryListRowView(item: item)
-                                .matchedTransitionSource(id: transitionID, in: zoomNamespace)
                         }
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowBackground(AppTheme.background)
@@ -441,6 +430,9 @@ struct LibraryView: View {
             item.isWatched.toggle()
             if item.isWatched {
                 item.isWatchlist = false
+                if item.watchedDate == nil {
+                    item.watchedDate = .now
+                }
             } else {
                 item.isWatchlist = true
             }
